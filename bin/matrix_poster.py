@@ -50,6 +50,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from bin._common import integration_ids_for, load_dotenv  # noqa: E402
+from src.lib.poster_dedupe import DedupeStore  # noqa: E402
 from src.lib.channel_dispatch import channel_label, channel_parts  # noqa: E402
 from src.lib.config_loader import load_tier  # noqa: E402
 from src.lib.imagery import auto_media  # noqa: E402
@@ -79,26 +80,17 @@ def _as_obj(resp):
 
 # --------------------------------------------------------------------- dedupe
 class Dedupe:
-    """Idempotency guard. Firestore when GCP is reachable, else a local JSON
-    file — either way one post per (event_id | symbol+day+state)."""
+    """Idempotency guard — one post per (event_id | symbol+day+state). Backed by
+    the shared Supabase store (src/lib/poster_dedupe.py), local JSON in dev."""
 
-    def __init__(self, tier):
-        self.project = (tier.raw.get("MATRIX_PUBSUB_PROJECT")
-                        or os.getenv("GCP_PROJECT") or "").strip()
-        self.coll = os.getenv("MATRIX_DEDUPE_COLLECTION", "matrix_poster_dedupe")
-        self._fs = None
-        if self.project and os.getenv("MATRIX_DEDUPE_BACKEND", "auto") != "local":
-            try:
-                from google.cloud import firestore
-                self._fs = firestore.Client(project=self.project)
-            except Exception as e:  # noqa: BLE001
-                _log("dedupe_firestore_unavailable", error=str(e))
-        self._path = REPO_ROOT / "data" / "matrix_poster_dedupe.json"
-        # Separate small store for the per-state min-gap safety net (§Gating
-        # in docs/matrix_integration.md) — a state's LAST POST TIME, not a
-        # seen/unseen set, so it needs its own file locally (Firestore reuses
-        # the same collection under a namespaced doc id instead).
-        self._gap_path = REPO_ROOT / "data" / "matrix_poster_state_gaps.json"
+    def __init__(self, tier=None):
+        self.store = DedupeStore("matrix")
+
+    def seen(self, k: str) -> bool:
+        return self.store.seen(k)
+
+    def mark(self, k: str, meta: dict) -> None:
+        self.store.mark(k, meta)
 
     @staticmethod
     def key(evt: dict) -> str:
@@ -107,75 +99,16 @@ class Dedupe:
         day = datetime.now(timezone.utc).strftime("%Y%m%d")
         return f"{(evt.get('symbol') or '').upper()}-{day}-{evt.get('state') or ''}"
 
-    def seen(self, k: str) -> bool:
-        if self._fs is not None:
-            try:
-                return self._fs.collection(self.coll).document(k).get().exists
-            except Exception as e:  # noqa: BLE001
-                _log("dedupe_read_failed", error=str(e))
-                return False
-        try:
-            return k in set(json.loads(self._path.read_text()))
-        except (OSError, json.JSONDecodeError):
-            return False
-
-    def mark(self, k: str, meta: dict) -> None:
-        if self._fs is not None:
-            try:
-                self._fs.collection(self.coll).document(k).set(
-                    {**meta, "at": datetime.now(timezone.utc).isoformat()})
-                return
-            except Exception as e:  # noqa: BLE001
-                _log("dedupe_write_failed", error=str(e))
-        try:
-            cur = set(json.loads(self._path.read_text()))
-        except (OSError, json.JSONDecodeError):
-            cur = set()
-        cur.add(k)
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(sorted(cur)))
-
     # ---- per-state min-gap safety net (docs/matrix_integration.md §Gating) --
     # This is NOT the primary gate — the engine deciding a moment is worth a
     # post is (POST_ON_STATES + EdgeLane's own significance rules). This is
     # insurance so a bug in that upstream judgment can't turn into a wall of
     # posts; it only fires for states that set MATRIX_MIN_GAP_HOURS_<STATE>.
     def last_state_time(self, state: str) -> datetime | None:
-        doc_id = f"__gap__:{state}"
-        if self._fs is not None:
-            try:
-                doc = self._fs.collection(self.coll).document(doc_id).get()
-                at = doc.to_dict().get("at") if doc.exists else None
-            except Exception as e:  # noqa: BLE001
-                _log("gap_read_failed", error=str(e))
-                return None
-        else:
-            try:
-                at = json.loads(self._gap_path.read_text()).get(state)
-            except (OSError, json.JSONDecodeError):
-                at = None
-        if not at:
-            return None
-        try:
-            return datetime.fromisoformat(at)
-        except ValueError:
-            return None
+        return self.store.marker(f"gap:{state}")
 
     def mark_state_time(self, state: str, when: datetime) -> None:
-        iso = when.isoformat()
-        if self._fs is not None:
-            try:
-                self._fs.collection(self.coll).document(f"__gap__:{state}").set({"at": iso})
-                return
-            except Exception as e:  # noqa: BLE001
-                _log("gap_write_failed", error=str(e))
-        try:
-            cur = json.loads(self._gap_path.read_text())
-        except (OSError, json.JSONDecodeError):
-            cur = {}
-        cur[state] = iso
-        self._gap_path.parent.mkdir(parents=True, exist_ok=True)
-        self._gap_path.write_text(json.dumps(cur))
+        self.store.set_marker(f"gap:{state}", when)
 
 
 # ------------------------------------------------------------------- event I/O

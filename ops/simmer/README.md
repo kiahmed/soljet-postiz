@@ -22,7 +22,7 @@ Simmer engine ──publish──▶ Pub/Sub topic  facades.ticker-events
                          │                          the login-gated SPA)
                          ▼   Postiz public API  (draft|now)
                    LinkedIn "Simmer"  +  X @facades_simmer
-                   Firestore dedupe guard  (symbol+day+state | event_id)
+                   Supabase dedupe guard   (symbol+day+state | event_id)
 ```
 
 ## Pieces
@@ -79,7 +79,7 @@ make simmer-poster MODE=draft SUB=simmer-poster-sub-local
      `<product>-snap` service and the Pub/Sub push auth run as it. Roles
      (resource-scoped, robotics-style): `pubsub.subscriber` per subscription,
      `run.invoker` per service, `secretmanager.secretAccessor` on the two
-     secrets, `datastore.user` (project — Firestore has no collection IAM).
+     secrets incl. `poster-dedupe-db-url` (the least-privilege `poster_dedupe_rw` DSN for the Supabase poster dedupe store).
    `ops/simmer/deploy.sh simmer --sa-only` creates the topic + SA + all bindings
    (idempotent).
 4. `ops/simmer/deploy.sh simmer` — full run: topic, SA, `simmer-snap`,

@@ -54,7 +54,7 @@ shared: Matrix recap and Simmer `ready` compete for the slot; weekly posts
    - **Robotics/Arboryx weekly posts:** a Cloud Scheduler job (they have no
      Pub/Sub topic).
    - Reddit-specific text (title + markdown body, link last), dedupe in
-     Firestore `reddit_poster_dedupe`, then `/external/post` on the Devvit app.
+     Supabase `poster_dedupe.posted` (product `reddit` — add it to the product check in `ops/dedupe/schema.sql`), then `/external/post` on the Devvit app.
 3. **Write the two pinned "How it works" posts** and post them first.
 4. **Run in draft / dry-run** first so the Reddit text can be reviewed, then
    switch to live.

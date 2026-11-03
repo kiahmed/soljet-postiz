@@ -35,7 +35,7 @@ readiness gate. The event model differs from Simmer's watch/ready pair in one
 real way: Simmer has 2 mandatory states, Matrix has 6 candidate moments, most
 of them optional ("post only when there's something worth sharing," not "post
 on every tick"). Everything else — filtered push sub, Cloud Run poster + snap
-pair, deterministic no-LLM copy, Firestore dedupe — is the same mold.
+pair, deterministic no-LLM copy, Supabase dedupe — is the same mold.
 
 ## Model (vs. Simmer, for contrast)
 
@@ -270,7 +270,7 @@ assumed Matrix would reuse Simmer's topic and images.
 | Deployer SA | `market-agent-sa` | **same SA** | ✅ reuse |
 | Poster service | `simmer-poster` (`bin/simmer_poster.py`, `ops/simmer/poster/`) | `matrix-poster` — **its own image**, `bin/matrix_poster.py` + `ops/matrix/poster/` | ❌ new code, new container, same skeleton |
 | Snap service | `simmer-snap` (`ops/simmer/snap/`, 1 fixed selector) | `matrix-snap` — **its own image**, `ops/matrix/snap/`, multi-view selector (§Screenshots) | ❌ new code, new container, same skeleton |
-| Dedupe store | Firestore `simmer_poster_dedupe` | Firestore `matrix_poster_dedupe` | naming convention only — same Firestore instance, different collection |
+| Dedupe store | Supabase `poster_dedupe.posted` (product `simmer`) | Supabase `poster_dedupe.posted` (product `matrix`) | same table, keyed by product — `src/lib/poster_dedupe.py`, `ops/dedupe/schema.sql` |
 | Source adapter | `SimmerAPI` (`src/lib/sources/simmer_source.py`) | `MatrixAPI` (new; per-moment endpoints, not one) | new code |
 | Recipe/copy | `compose_simmer()` | `compose_matrix()` (§Text/copy) | new code |
 | Secret | `simmer-api-token` | `matrix-api-token` | new secret, same pattern |

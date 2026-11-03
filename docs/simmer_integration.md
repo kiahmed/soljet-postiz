@@ -17,7 +17,7 @@ quick reference.
 | Runs on | terminates on Cloud Run — nothing comes back to the box | this machine (docker-exec, sqlite, KG PNGs) |
 | Data | EdgeLane read-only API over HTTP | KG Firestore / cards.json |
 | Image | `simmer-snap` Cloud Run (headless-Chromium board crop) | KG-rendered PNG in GCS |
-| Dedupe | Firestore `simmer_poster_dedupe` (`event_id` \| `symbol+day+state`) | `data/posted_log.sqlite` |
+| Dedupe | Supabase `poster_dedupe.posted`, product `simmer` (`event_id` \| `symbol+day+state`) | `data/posted_log.sqlite` |
 | Config | `products/facades/simmer_tier.config` (file-per-product) | `products/arboryx.ai/tier.config` (dir-per-tier) |
 
 ## Post moments (`POST_ON_STATES` in the tier config)
@@ -183,7 +183,7 @@ You don't subscribe to the topic for a product that can't post.
 - `facades-poster-sa` — the runtime SA all `*-poster` / `*-snap` services and the
   Pub/Sub push auth run as. Resource-scoped roles (robotics-style):
   `pubsub.subscriber` per sub, `run.invoker` per service, `secretAccessor` on
-  `postiz-api-key` + `<product>-api-token`, `datastore.user` (project).
+  `postiz-api-key` + `<product>-api-token` + `poster-dedupe-db-url` (poster dedupe store, least-privilege `poster_dedupe_rw` DSN — not the owner URL).
 
 `simmer-poster-sub` carries the filter `attributes.product="simmer"` — that was
 Simmer's per-product isolation while the plan was still "one shared topic."

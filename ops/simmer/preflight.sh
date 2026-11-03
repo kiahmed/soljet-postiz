@@ -27,6 +27,7 @@ SECRET_POSTIZ="${POSTIZ_API_KEY_SECRET:-$(envget POSTIZ_API_KEY_SECRET)}"; SECRE
 
 RUNTIME_SA="${RUNTIME_SA_ID}@${PROJECT}.iam.gserviceaccount.com"
 SECRET_TOKEN="${PRODUCT}-api-token"
+SECRET_DEDUPE_DB="${POSTER_DEDUPE_DB_SECRET:-poster-dedupe-db-url}"
 SNAP_SVC="${PRODUCT}-snap"
 POSTER_SVC="${PRODUCT}-poster"
 SUB="${PRODUCT}-poster-sub"
@@ -66,7 +67,6 @@ done
 section "runtime SA ($RUNTIME_SA)"
 if gcq iam service-accounts describe "$RUNTIME_SA" --format='value(email)' >/dev/null; then
   ok "service account exists"
-  if proj_has_role "serviceAccount:$RUNTIME_SA" roles/datastore.user; then ok "roles/datastore.user (Firestore dedupe)"; else bad "roles/datastore.user" "make ${PRODUCT}-deploy PART=--sa-only"; fi
   if gcloud iam service-accounts get-iam-policy "$RUNTIME_SA" --project="$PROJECT" \
        --flatten='bindings[].members' --filter="bindings.members:serviceAccount:$DEPLOYER_SA AND bindings.role:roles/iam.serviceAccountUser" \
        --format='value(bindings.role)' 2>/dev/null | grep -q .; then
@@ -78,7 +78,7 @@ fi
 
 # ── 4. Secret Manager ────────────────────────────────────────────────────
 section "secrets"
-for pair in "$SECRET_POSTIZ:shared Postiz API key" "$SECRET_TOKEN:${PRODUCT} read-only API token"; do
+for pair in "$SECRET_POSTIZ:shared Postiz API key" "$SECRET_TOKEN:${PRODUCT} read-only API token" "$SECRET_DEDUPE_DB:poster dedupe store (Supabase)"; do
   s="${pair%%:*}"; desc="${pair##*:}"
   if gcq secrets describe "$s" --format='value(name)' >/dev/null; then
     ok "secret $s" "$desc"

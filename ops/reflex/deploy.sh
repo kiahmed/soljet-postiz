@@ -23,13 +23,17 @@
 #                        roles/pubsub.subscriber   (on our subscription)
 #                        roles/run.invoker         (on reflex-poster)
 #                        roles/secretmanager.secretAccessor
-#                                                  (postiz-api-key, reflex-db-url)
-#                        roles/datastore.user      (project — Firestore dedupe)
+#                                                  (postiz-api-key, reflex-db-url,
+#                                                   poster-dedupe-db-url)
 #
 # Reflex's own:
 #   Secret      reflex-db-url   news-reactor's Supabase owner/pooler URL, pushed
 #                               from REFLEX_SUPABASE_DB_URL in .env by --sa-only
-#                               (RLS is on — the anon key can't read the table)
+#                               (RLS is on — the anon key can't read the table).
+#   Secret      poster-dedupe-db-url   the LEAST-PRIVILEGE poster_dedupe_rw DSN
+#                               (ops/dedupe/schema.sql) — the poster dedupe store
+#                               for every *-poster. Created by hand, never the
+#                               owner URL; this script only checks it exists.
 #   Cloud Run   reflex-poster   ops/reflex/poster (Pub/Sub push subscriber)
 #   Pub/Sub sub facades.reflex-signal-posts.postiz   push -> reflex-poster,
 #               OIDC as facades-poster-sa, filter attributes.product="reflex"
@@ -77,6 +81,7 @@ SUB="${SUB:-facades.reflex-signal-posts.postiz}"
 SECRET_POSTIZ="${POSTIZ_API_KEY_SECRET:-$(envget POSTIZ_API_KEY_SECRET)}"
 SECRET_POSTIZ="${SECRET_POSTIZ:-postiz-api-key}"
 SECRET_DB="${PRODUCT}-db-url"
+SECRET_DEDUPE_DB="${POSTER_DEDUPE_DB_SECRET:-poster-dedupe-db-url}"
 
 run(){ if [ "${DRY:-}" = 1 ]; then printf '  + %s\n' "$*"; else "$@"; fi; }
 gc(){ run gcloud "$@" --project="$PROJECT"; }
@@ -129,10 +134,7 @@ ensure_sa(){
     2>/dev/null || echo "   (exists)"
   gc iam service-accounts add-iam-policy-binding "$RUNTIME_SA" \
     --member="serviceAccount:${DEPLOYER_SA}" --role="roles/iam.serviceAccountUser"
-  gc projects add-iam-policy-binding "$PROJECT" \
-    --member="serviceAccount:${RUNTIME_SA}" --role="roles/datastore.user" \
-    --condition=None
-  for s in "$SECRET_POSTIZ" "$SECRET_DB"; do
+  for s in "$SECRET_POSTIZ" "$SECRET_DB" "$SECRET_DEDUPE_DB"; do
     gc secrets add-iam-policy-binding "$s" \
       --member="serviceAccount:${RUNTIME_SA}" \
       --role="roles/secretmanager.secretAccessor" 2>/dev/null \
@@ -185,8 +187,8 @@ deploy_poster(){
     --no-allow-unauthenticated \
     --service-account="$RUNTIME_SA" \
     --memory=512Mi --cpu=1 --timeout=120 \
-    --set-env-vars="GCP_PROJECT=${PROJECT},REFLEX_PUBSUB_SUBSCRIPTION=${SUB},POSTIZ_API_URL=https://dev.arboryx.ai,REFLEX_DEDUPE_COLLECTION=${PRODUCT}_poster_dedupe${chan_env}" \
-    --set-secrets="POSTIZ_API_KEY=${SECRET_POSTIZ}:latest,REFLEX_SUPABASE_DB_URL=${SECRET_DB}:latest"
+    --set-env-vars="GCP_PROJECT=${PROJECT},REFLEX_PUBSUB_SUBSCRIPTION=${SUB},POSTIZ_API_URL=https://dev.arboryx.ai${chan_env}" \
+    --set-secrets="POSTIZ_API_KEY=${SECRET_POSTIZ}:latest,REFLEX_SUPABASE_DB_URL=${SECRET_DB}:latest,POSTER_DEDUPE_DB_URL=${SECRET_DEDUPE_DB}:latest"
   # Pub/Sub push (auth as RUNTIME_SA) invokes the poster:
   gc run services add-iam-policy-binding "$POSTER_SVC" --region="$REGION" \
     --member="serviceAccount:${RUNTIME_SA}" --role="roles/run.invoker"

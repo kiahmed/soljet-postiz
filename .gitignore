@@ -35,6 +35,9 @@ data/matrix_poster_dedupe.json
 data/matrix_poster_state_gaps.json
 data/reflex_poster_dedupe.json
 data/reflex_poster_counts.json
+# src/lib/poster_dedupe.py local-mode markers/counters + watchdog alert state
+data/*_poster_state.json
+data/watchdog_alerted.json
 
 # Postiz DB/media export for machine migration — contains LIVE OAuth tokens
 # and the Postiz login hash. Move by hand (scp/USB); never commit.

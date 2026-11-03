@@ -29,6 +29,7 @@ SECRET_POSTIZ="${POSTIZ_API_KEY_SECRET:-$(envget POSTIZ_API_KEY_SECRET)}"; SECRE
 
 RUNTIME_SA="${RUNTIME_SA_ID}@${PROJECT}.iam.gserviceaccount.com"
 SECRET_DB="${PRODUCT}-db-url"
+SECRET_DEDUPE_DB="${POSTER_DEDUPE_DB_SECRET:-poster-dedupe-db-url}"
 POSTER_SVC="${PRODUCT}-poster"
 
 # ── output helpers ─────────────────────────────────────────────────────────
@@ -66,14 +67,13 @@ done
 section "runtime SA ($RUNTIME_SA)"
 if gcq iam service-accounts describe "$RUNTIME_SA" --format='value(email)' >/dev/null; then
   ok "service account exists"
-  if proj_has_role "serviceAccount:$RUNTIME_SA" roles/datastore.user; then ok "roles/datastore.user (Firestore dedupe)"; else bad "roles/datastore.user" "make reflex-deploy PART=--sa-only"; fi
 else
   bad "service account exists" "make reflex-deploy PART=--sa-only  (creates it)"
 fi
 
 # ── 4. Secret Manager ────────────────────────────────────────────────────
 section "secrets"
-for pair in "$SECRET_POSTIZ:shared Postiz API key" "$SECRET_DB:news-reactor Supabase owner URL"; do
+for pair in "$SECRET_POSTIZ:shared Postiz API key" "$SECRET_DB:news-reactor Supabase owner URL (posts read)" "$SECRET_DEDUPE_DB:poster dedupe store (poster_dedupe_rw)"; do
   s="${pair%%:*}"; desc="${pair##*:}"
   if gcq secrets describe "$s" --format='value(name)' >/dev/null; then
     ok "secret $s" "$desc"

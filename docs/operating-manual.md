@@ -385,7 +385,7 @@ ticker crosses a gate    ──►  Pub/Sub topic
                                        ▼
                                 simmer-poster (Cloud Run)
                                 bin/simmer_poster.py --serve
-                                 1. dedupe on event_id (Firestore)
+                                 1. dedupe on event_id (Supabase poster_dedupe)
                                  2. GET /simmer/state/<SYM> (EdgeLane
                                     read-only API) → full card, or a
                                     minimal text-only card if it 404s

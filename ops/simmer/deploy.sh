@@ -20,8 +20,8 @@
 #                          roles/run.invoker                (per *-snap, *-poster)
 #                          roles/secretmanager.secretAccessor (postiz-api-key,
 #                                                              <product>-api-token)
-#                          roles/datastore.user             (project — Firestore
-#                                                            IAM has no collection scope)
+#                          (+ poster-dedupe-db-url — the poster_dedupe_rw DSN, Supabase
+#                           schema poster_dedupe; see ops/dedupe/schema.sql)
 #
 # Per product (prefixed <product>):
 #   Cloud Run   <product>-snap      ops/simmer/snap   (headless-Chromium crop)
@@ -79,6 +79,9 @@ SECRET_POSTIZ="${POSTIZ_API_KEY_SECRET:-$(envget POSTIZ_API_KEY_SECRET)}"
 SECRET_POSTIZ="${SECRET_POSTIZ:-postiz-api-key}"
 SECRET_TOKEN="${PRODUCT}-api-token"
 SECRET_LEDGER="${PRODUCT}-ledger-token"
+# Poster dedupe store (Supabase schema poster_dedupe) — the same news-reactor
+# DB URL secret ops/reflex/deploy.sh pushes; shared by every *-poster.
+SECRET_DEDUPE_DB="${POSTER_DEDUPE_DB_SECRET:-poster-dedupe-db-url}"
 
 run(){ if [ "${DRY:-}" = 1 ]; then printf '  + %s\n' "$*"; else "$@"; fi; }
 gc(){ run gcloud "$@" --project="$PROJECT"; }
@@ -107,14 +110,10 @@ ensure_sa(){
   gc iam service-accounts add-iam-policy-binding "$RUNTIME_SA" \
     --member="serviceAccount:${DEPLOYER_SA}" --role="roles/iam.serviceAccountUser"
 
-  # Firestore dedupe collection (project-scoped — no collection-level IAM).
-  gc projects add-iam-policy-binding "$PROJECT" \
-    --member="serviceAccount:${RUNTIME_SA}" --role="roles/datastore.user" \
-    --condition=None
 
   # Secrets: the shared Postiz key, this product's API token, and the narrow
   # ledger token (poster reads the event ledger with THIS, never service_role).
-  for s in "$SECRET_POSTIZ" "$SECRET_TOKEN" "$SECRET_LEDGER"; do
+  for s in "$SECRET_POSTIZ" "$SECRET_TOKEN" "$SECRET_LEDGER" "$SECRET_DEDUPE_DB"; do
     gc secrets add-iam-policy-binding "$s" \
       --member="serviceAccount:${RUNTIME_SA}" \
       --role="roles/secretmanager.secretAccessor" 2>/dev/null \
@@ -207,8 +206,8 @@ deploy_poster(){
     --no-allow-unauthenticated \
     --service-account="$RUNTIME_SA" \
     --memory=512Mi --cpu=1 --timeout=120 \
-    --set-env-vars="GCP_PROJECT=${PROJECT},SIMMER_PUBSUB_SUBSCRIPTION=${SUB},SIMMER_API_BASE=https://edge.facades.trade,SIMMER_SNAP_URL=${snap_url}/snap,POSTIZ_API_URL=https://dev.arboryx.ai,SIMMER_DEDUPE_COLLECTION=${PRODUCT}_poster_dedupe,SUPABASE_URL=${supabase_url},SUPABASE_ANON_KEY=${supabase_anon}${chan_env}" \
-    --set-secrets="POSTIZ_API_KEY=${SECRET_POSTIZ}:latest,SIMMER_API_TOKEN=${SECRET_TOKEN}:latest,SIMMER_LEDGER_TOKEN=${SECRET_LEDGER}:latest"
+    --set-env-vars="GCP_PROJECT=${PROJECT},SIMMER_PUBSUB_SUBSCRIPTION=${SUB},SIMMER_API_BASE=https://edge.facades.trade,SIMMER_SNAP_URL=${snap_url}/snap,POSTIZ_API_URL=https://dev.arboryx.ai,SUPABASE_URL=${supabase_url},SUPABASE_ANON_KEY=${supabase_anon}${chan_env}" \
+    --set-secrets="POSTIZ_API_KEY=${SECRET_POSTIZ}:latest,SIMMER_API_TOKEN=${SECRET_TOKEN}:latest,SIMMER_LEDGER_TOKEN=${SECRET_LEDGER}:latest,POSTER_DEDUPE_DB_URL=${SECRET_DEDUPE_DB}:latest"
   # Pub/Sub push (auth as RUNTIME_SA) invokes the poster:
   gc run services add-iam-policy-binding "$POSTER_SVC" --region="$REGION" \
     --member="serviceAccount:${RUNTIME_SA}" --role="roles/run.invoker"

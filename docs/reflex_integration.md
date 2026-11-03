@@ -13,7 +13,7 @@ Reflex poster ──publish──▶ topic facades.reflex-signal-posts   (Reflex
               sub facades.reflex-signal-posts.postiz   filter product="reflex", push (OIDC)
                                ▼
                    Cloud Run reflex-poster  (bin/reflex_poster.py, runs as facades-poster-sa)
-                     1. skip if event_id seen (Firestore reflex_poster_dedupe)
+                     1. skip if event_id seen (Supabase poster_dedupe.posted)
                      2. select … where id=post_id and not posted  FOR UPDATE SKIP LOCKED
                      3. upload image_png (+ alt text) → post per channel via Postiz
                      4. update best_signal_posts set posted=true   (the only column we write)
@@ -50,7 +50,7 @@ Reflex post of the week, average move, the biggest one (with its image).
 | `products/facades/reflex_tier.config` | tier (registered in `config_loader._TIER_FILE_BY_ID`) |
 | `src/lib/sources/reflex_posts.py` | read / lock / mark-posted against news-reactor's DB |
 | `bin/reflex_poster.py` | `--serve` (Cloud Run), `--pull` (local), `--event` (one post by id) |
-| `ops/reflex/deploy.sh` | `--sa-only` (secret `reflex-db-url` from .env + IAM), `--poster-only`, `--pubsub-only`, `--sub-local` |
+| `ops/reflex/deploy.sh` | `--sa-only` (secret `reflex-db-url` from .env + IAM; also checks `poster-dedupe-db-url`, the least-privilege dedupe DSN created by hand), `--poster-only`, `--pubsub-only`, `--sub-local` |
 | `ops/reflex/preflight.sh` | every GCP + .env + DB dependency, green/red |
 
 ## .env

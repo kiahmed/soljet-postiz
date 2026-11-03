@@ -52,6 +52,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from bin._common import integration_ids_for, load_dotenv  # noqa: E402
+from src.lib.poster_dedupe import DedupeStore  # noqa: E402
 from src.lib.channel_dispatch import channel_label  # noqa: E402
 from src.lib.config_loader import load_tier  # noqa: E402
 from src.lib.funnel import tag_links  # noqa: E402
@@ -87,52 +88,20 @@ def _int_knob(tier, key: str) -> int:
 
 # --------------------------------------------------------------------- dedupe
 class Dedupe:
-    """Idempotency guard keyed on event_id (RFX-POST-<id>). Firestore when GCP
-    is reachable, else a local JSON file. The DB's own `posted` flag + row lock
-    is the second guard; this one also covers a post that went out but whose
-    `posted` write failed. Also keeps the optional per-ET-day post counter."""
+    """Idempotency guard keyed on event_id (RFX-POST-<id>), backed by the shared
+    Supabase store (src/lib/poster_dedupe.py), local JSON in dev. The DB's own
+    `posted` flag + row lock is the second guard; this one also covers a post
+    that went out but whose `posted` write failed. Also keeps the per-ET-period
+    post counters and the last-post time (drought rule)."""
 
-    def __init__(self, tier):
-        self.project = (tier.raw.get("REFLEX_PUBSUB_PROJECT")
-                        or os.getenv("GCP_PROJECT") or "").strip()
-        self.coll = os.getenv("REFLEX_DEDUPE_COLLECTION", "reflex_poster_dedupe")
-        self._fs = None
-        if self.project and os.getenv("REFLEX_DEDUPE_BACKEND", "auto") != "local":
-            try:
-                from google.cloud import firestore
-                self._fs = firestore.Client(project=self.project)
-            except Exception as e:  # noqa: BLE001
-                _log("dedupe_firestore_unavailable", error=str(e))
-        self._path = REPO_ROOT / "data" / "reflex_poster_dedupe.json"
-        self._day_path = REPO_ROOT / "data" / "reflex_poster_counts.json"
+    def __init__(self, tier=None):
+        self.store = DedupeStore("reflex")
 
     def seen(self, k: str) -> bool:
-        if self._fs is not None:
-            try:
-                return self._fs.collection(self.coll).document(k).get().exists
-            except Exception as e:  # noqa: BLE001
-                _log("dedupe_read_failed", error=str(e))
-                return False
-        try:
-            return k in set(json.loads(self._path.read_text()))
-        except (OSError, json.JSONDecodeError):
-            return False
+        return self.store.seen(k)
 
     def mark(self, k: str, meta: dict) -> None:
-        if self._fs is not None:
-            try:
-                self._fs.collection(self.coll).document(k).set(
-                    {**meta, "at": datetime.now(timezone.utc).isoformat()})
-                return
-            except Exception as e:  # noqa: BLE001
-                _log("dedupe_write_failed", error=str(e))
-        try:
-            cur = set(json.loads(self._path.read_text()))
-        except (OSError, json.JSONDecodeError):
-            cur = set()
-        cur.add(k)
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(sorted(cur)))
+        self.store.mark(k, meta)
 
     # ---- published-post counters (REFLEX_MAX_POSTS_PER_DAY / _WEEK) -------
     # Keys are ET calendar periods: "day:2026-09-30", "week:2026-W40" (ISO
@@ -144,58 +113,15 @@ class Dedupe:
         return {"day": f"day:{now:%Y-%m-%d}", "week": f"week:{y}-W{w:02d}"}
 
     def count(self, key: str) -> int:
-        if self._fs is not None:
-            try:
-                doc = self._fs.collection(self.coll).document(f"__count__:{key}").get()
-                return int((doc.to_dict() or {}).get("count", 0)) if doc.exists else 0
-            except Exception as e:  # noqa: BLE001
-                _log("count_read_failed", key=key, error=str(e))
-                return 0
-        try:
-            return int(json.loads(self._day_path.read_text()).get(key, 0))
-        except (OSError, json.JSONDecodeError, ValueError):
-            return 0
+        return self.store.count(key)
 
     def last_post_at(self) -> datetime | None:
         """When the last signal post was published (drought rule)."""
-        at = None
-        if self._fs is not None:
-            try:
-                doc = self._fs.collection(self.coll).document("__last_post__").get()
-                at = (doc.to_dict() or {}).get("at") if doc.exists else None
-            except Exception as e:  # noqa: BLE001
-                _log("last_post_read_failed", error=str(e))
-        else:
-            try:
-                at = json.loads(self._day_path.read_text()).get("last_post_at")
-            except (OSError, json.JSONDecodeError):
-                at = None
-        try:
-            return datetime.fromisoformat(at) if at else None
-        except ValueError:
-            return None
+        return self.store.marker("last_post")
 
     def bump(self) -> None:
-        keys = list(self.periods().values())
-        now = datetime.now(timezone.utc).isoformat()
-        if self._fs is not None:
-            try:
-                from google.cloud import firestore
-                for k in keys:
-                    self._fs.collection(self.coll).document(f"__count__:{k}").set(
-                        {"count": firestore.Increment(1)}, merge=True)
-                self._fs.collection(self.coll).document("__last_post__").set({"at": now})
-                return
-            except Exception as e:  # noqa: BLE001
-                _log("count_write_failed", error=str(e))
-        try:
-            cur = json.loads(self._day_path.read_text())
-        except (OSError, json.JSONDecodeError):
-            cur = {}
-        cur = {**{k: int(cur.get(k, 0)) + 1 for k in keys},   # only current periods matter
-               "last_post_at": now}
-        self._day_path.parent.mkdir(parents=True, exist_ok=True)
-        self._day_path.write_text(json.dumps(cur))
+        self.store.incr(list(self.periods().values()))
+        self.store.set_marker("last_post", datetime.now(timezone.utc))
 
 
 # ------------------------------------------------------------------- event I/O
