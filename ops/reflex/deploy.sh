@@ -23,13 +23,10 @@
 #                        roles/pubsub.subscriber   (on our subscription)
 #                        roles/run.invoker         (on reflex-poster)
 #                        roles/secretmanager.secretAccessor
-#                                                  (postiz-api-key, reflex-db-url,
+#                                                  (postiz-api-key,
 #                                                   poster-dedupe-db-url-<product>)
 #
 # Reflex's own:
-#   Secret      reflex-db-url   news-reactor's Supabase owner/pooler URL, pushed
-#                               from REFLEX_SUPABASE_DB_URL in .env by --sa-only
-#                               (RLS is on — the anon key can't read the table).
 #   Secret      poster-dedupe-db-url-<product>   the LEAST-PRIVILEGE poster_dedupe_rw DSN
 #                               (ops/dedupe/schema.sql) — the poster dedupe store
 #                               for every *-poster. Created by hand, never the
@@ -80,7 +77,6 @@ SUB="${REFLEX_PUBSUB_SUBSCRIPTION:-$(envget REFLEX_PUBSUB_SUBSCRIPTION)}"
 SUB="${SUB:-facades.reflex-signal-posts.postiz}"
 SECRET_POSTIZ="${POSTIZ_API_KEY_SECRET:-$(envget POSTIZ_API_KEY_SECRET)}"
 SECRET_POSTIZ="${SECRET_POSTIZ:-postiz-api-key}"
-SECRET_DB="${PRODUCT}-db-url"
 SECRET_DEDUPE_DB="poster-dedupe-db-url-${PRODUCT}"
 
 run(){ if [ "${DRY:-}" = 1 ]; then printf '  + %s\n' "$*"; else "$@"; fi; }
@@ -103,30 +99,6 @@ require_topic(){
   echo "   ok"
 }
 
-# --- DB secret: pushed from .env; a new version only when the value changed --
-ensure_db_secret(){
-  echo "== Secret: $SECRET_DB (news-reactor Supabase owner URL) =="
-  local val cur
-  val="$(envget REFLEX_SUPABASE_DB_URL)"
-  if [ -z "$val" ]; then
-    echo "   ! REFLEX_SUPABASE_DB_URL unset in .env — copy SUPABASE_DB_URL from facades-news-reactor/.env"
-    return 1
-  fi
-  if [ "${DRY:-}" = 1 ]; then
-    echo "  + gcloud secrets create|versions add $SECRET_DB --data-file=- (value from .env, not printed)"
-    return 0
-  fi
-  if ! gcloud secrets describe "$SECRET_DB" --project="$PROJECT" --format='value(name)' >/dev/null 2>&1; then
-    printf %s "$val" | gcloud secrets create "$SECRET_DB" --project="$PROJECT" \
-      --replication-policy=automatic --data-file=- && echo "   created"
-  else
-    cur="$(gcloud secrets versions access latest --secret="$SECRET_DB" --project="$PROJECT" 2>/dev/null)"
-    if [ "$cur" = "$val" ]; then echo "   (up to date)"
-    else printf %s "$val" | gcloud secrets versions add "$SECRET_DB" --project="$PROJECT" \
-           --data-file=- && echo "   new version added (redeploy the poster to pick it up)"; fi
-  fi
-}
-
 ensure_sa(){
   echo "== Service account: $RUNTIME_SA =="
   gc iam service-accounts create "$RUNTIME_SA_ID" \
@@ -134,7 +106,7 @@ ensure_sa(){
     2>/dev/null || echo "   (exists)"
   gc iam service-accounts add-iam-policy-binding "$RUNTIME_SA" \
     --member="serviceAccount:${DEPLOYER_SA}" --role="roles/iam.serviceAccountUser"
-  for s in "$SECRET_POSTIZ" "$SECRET_DB" "$SECRET_DEDUPE_DB"; do
+  for s in "$SECRET_POSTIZ" "$SECRET_DEDUPE_DB"; do
     gc secrets add-iam-policy-binding "$s" \
       --member="serviceAccount:${RUNTIME_SA}" \
       --role="roles/secretmanager.secretAccessor" 2>/dev/null \
@@ -188,7 +160,7 @@ deploy_poster(){
     --service-account="$RUNTIME_SA" \
     --memory=512Mi --cpu=1 --timeout=120 \
     --set-env-vars="GCP_PROJECT=${PROJECT},REFLEX_PUBSUB_SUBSCRIPTION=${SUB},POSTIZ_API_URL=https://dev.arboryx.ai${chan_env}" \
-    --set-secrets="POSTIZ_API_KEY=${SECRET_POSTIZ}:latest,REFLEX_SUPABASE_DB_URL=${SECRET_DB}:latest,REFLEX_POSTER_DEDUPE_DB_URL=${SECRET_DEDUPE_DB}:latest"
+    --set-secrets="POSTIZ_API_KEY=${SECRET_POSTIZ}:latest,REFLEX_POSTER_DEDUPE_DB_URL=${SECRET_DEDUPE_DB}:latest"
   # Pub/Sub push (auth as RUNTIME_SA) invokes the poster:
   gc run services add-iam-policy-binding "$POSTER_SVC" --region="$REGION" \
     --member="serviceAccount:${RUNTIME_SA}" --role="roles/run.invoker"
@@ -277,12 +249,12 @@ deploy_sub_local(){
 }
 
 case "$MODE" in
-  --sa-only)     ensure_db_secret; ensure_sa ;;
+  --sa-only)     ensure_sa ;;
   --sub-local)   deploy_sub_local ;;
   --poster-only) deploy_poster ;;
   --pubsub-only) require_tier_ready; deploy_pubsub ;;
   --recap-only)  require_tier_ready; deploy_recap_job ;;
-  all)           require_tier_ready; require_topic; ensure_db_secret; ensure_sa; deploy_poster; deploy_pubsub; deploy_recap_job ;;
+  all)           require_tier_ready; require_topic; ensure_sa; deploy_poster; deploy_pubsub; deploy_recap_job ;;
   *) echo "unknown mode $MODE"; exit 2 ;;
 esac
 echo "done."

@@ -28,7 +28,6 @@ DEPLOYER_SA="${GCP_SA_EMAIL:-$(envget GCP_SA_EMAIL)}"; DEPLOYER_SA="${DEPLOYER_S
 SECRET_POSTIZ="${POSTIZ_API_KEY_SECRET:-$(envget POSTIZ_API_KEY_SECRET)}"; SECRET_POSTIZ="${SECRET_POSTIZ:-postiz-api-key}"
 
 RUNTIME_SA="${RUNTIME_SA_ID}@${PROJECT}.iam.gserviceaccount.com"
-SECRET_DB="${PRODUCT}-db-url"
 SECRET_DEDUPE_DB="poster-dedupe-db-url-${PRODUCT}"
 POSTER_SVC="${PRODUCT}-poster"
 
@@ -73,7 +72,7 @@ fi
 
 # ── 4. Secret Manager ────────────────────────────────────────────────────
 section "secrets"
-for pair in "$SECRET_POSTIZ:shared Postiz API key" "$SECRET_DB:news-reactor Supabase owner URL (posts read)" "$SECRET_DEDUPE_DB:poster dedupe store (poster_dedupe_rw)"; do
+for pair in "$SECRET_POSTIZ:shared Postiz API key" "$SECRET_DEDUPE_DB:poster dedupe store (poster_dedupe_rw)"; do
   s="${pair%%:*}"; desc="${pair##*:}"
   if gcq secrets describe "$s" --format='value(name)' >/dev/null; then
     ok "secret $s" "$desc"
@@ -83,7 +82,7 @@ for pair in "$SECRET_POSTIZ:shared Postiz API key" "$SECRET_DB:news-reactor Supa
       ok "  └ accessor for runtime SA"
     else bad "  └ accessor for runtime SA" "make reflex-deploy PART=--sa-only"; fi
   else
-    bad "secret $s" "make reflex-deploy PART=--sa-only  (creates $SECRET_DB from REFLEX_SUPABASE_DB_URL)"
+    bad "secret $s" "make reflex-deploy PART=--sa-only"
   fi
 done
 

@@ -50,13 +50,14 @@ Reflex post of the week, average move, the biggest one (with its image).
 | `products/facades/reflex_tier.config` | tier (registered in `config_loader._TIER_FILE_BY_ID`) |
 | `src/lib/sources/reflex_posts.py` | read / lock / mark-posted against news-reactor's DB |
 | `bin/reflex_poster.py` | `--serve` (Cloud Run), `--pull` (local), `--event` (one post by id) |
-| `ops/reflex/deploy.sh` | `--sa-only` (secret `reflex-db-url` from .env + IAM; also checks `poster-dedupe-db-url-reflex`, the least-privilege dedupe DSN created by hand; mounted as `REFLEX_POSTER_DEDUPE_DB_URL`). Posts read still uses `reflex-db-url` until `ops/dedupe/reflex_posts_grants.sql` is applied with the owner DSN and `REFLEX_POSTS_USE_DEDUPE_ROLE=true` is set), `--poster-only`, `--pubsub-only`, `--sub-local` |
+| `ops/reflex/deploy.sh` | `--sa-only` (IAM on `postiz-api-key` and `poster-dedupe-db-url-reflex`; checks `poster-dedupe-db-url-reflex`, the least-privilege dedupe DSN created by hand; mounted as `REFLEX_POSTER_DEDUPE_DB_URL`). Posts read still uses `reflex-db-url` until `ops/dedupe/reflex_posts_grants.sql` is applied with the owner DSN and `REFLEX_POSTS_USE_DEDUPE_ROLE=true` is set), `--poster-only`, `--pubsub-only`, `--sub-local` |
 | `ops/reflex/preflight.sh` | every GCP + .env + DB dependency, green/red |
 
 ## .env
 
 ```
-REFLEX_SUPABASE_DB_URL=      # = facades-news-reactor/.env SUPABASE_DB_URL (pooler, owner)
+REFLEX_POSTER_DEDUPE_DB_URL= # poster_dedupe_rw DSN (news-reactor pooler): dedupe store + best_signal_posts read/flip
+REFLEX_SUPABASE_DB_URL=      # owner DSN, admin only (applying ops/dedupe/*.sql, migrations) — no poster uses it
 REFLEX_POSTS_TOPIC=facades.reflex-signal-posts
 REFLEX_PUBSUB_SUBSCRIPTION=facades.reflex-signal-posts.postiz
 POSTIZ_INTEGRATION_ID_X_REFLEX=

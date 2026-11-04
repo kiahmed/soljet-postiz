@@ -526,7 +526,7 @@ def process_event(raw_evt: dict, *, tier, dedupe: Dedupe, db: ReflexPostsDB | No
     db = db or ReflexPostsDB(table=tier.raw.get("DATA_SOURCE_1_TABLE") or "public.best_signal_posts")
     if not db.enabled:
         result["status"] = "error"
-        result["reason"] = "REFLEX_SUPABASE_DB_URL unset"
+        result["reason"] = "REFLEX_POSTER_DEDUPE_DB_URL unset"
         return result
 
     iids = integration_ids_for(tier)
@@ -653,7 +653,7 @@ def run_recap(tier, dedupe: Dedupe, *, db: ReflexPostsDB | None = None,
         return result
     db = db or ReflexPostsDB(table=tier.raw.get("DATA_SOURCE_1_TABLE") or "public.best_signal_posts")
     if not db.enabled:
-        result.update(status="error", reason="REFLEX_SUPABASE_DB_URL unset")
+        result.update(status="error", reason="REFLEX_POSTER_DEDUPE_DB_URL unset")
         return result
     try:
         rows = db.since(_int_knob(tier, "REFLEX_RECAP_DAYS") or 7)

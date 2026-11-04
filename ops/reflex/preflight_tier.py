@@ -62,12 +62,12 @@ else:
 v = os.environ.get(f"POSTIZ_CUSTOMER_ID_{P}", "").strip()
 ok(f"POSTIZ_CUSTOMER_ID_{P}", v) if v else warn(f"POSTIZ_CUSTOMER_ID_{P}", "unset in .env")
 
-url = os.environ.get("REFLEX_SUPABASE_DB_URL", "").strip()
+url = os.environ.get("REFLEX_POSTER_DEDUPE_DB_URL", "").strip()
 if not url:
-    bad("REFLEX_SUPABASE_DB_URL", "unset — copy SUPABASE_DB_URL from facades-news-reactor/.env")
+    bad("REFLEX_POSTER_DEDUPE_DB_URL", "unset — the poster_dedupe_rw DSN (news-reactor)")
     sys.exit(rc)
 host = url.split("@")[-1].split("/")[0]
-ok("REFLEX_SUPABASE_DB_URL", host)
+ok("REFLEX_POSTER_DEDUPE_DB_URL", host)
 if "supabase.co" in host and "pooler" not in host:
     warn("  └ direct db host", "Cloud Run has no IPv6 egress — use the pooler URL")
 
