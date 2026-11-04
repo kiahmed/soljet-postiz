@@ -62,7 +62,7 @@ revoke all on all tables in schema poster_dedupe from public, anon, authenticate
 -- explicit policies (a non-owner without BYPASSRLS sees no rows otherwise).
 --
 -- The password is NOT in git. After applying this file, set it once and put
--- the role's DSN in Secret Manager as `poster-dedupe-db-url`:
+-- the role's DSN in Secret Manager as `poster-dedupe-db-url-<product>`:
 --   alter role poster_dedupe_rw password '<generated>';
 --   (Supabase pooler username form: poster_dedupe_rw.<project-ref>)
 do $$

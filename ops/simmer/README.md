@@ -79,7 +79,7 @@ make simmer-poster MODE=draft SUB=simmer-poster-sub-local
      `<product>-snap` service and the Pub/Sub push auth run as it. Roles
      (resource-scoped, robotics-style): `pubsub.subscriber` per subscription,
      `run.invoker` per service, `secretmanager.secretAccessor` on the two
-     secrets incl. `poster-dedupe-db-url` (the least-privilege `poster_dedupe_rw` DSN for the Supabase poster dedupe store).
+     secrets incl. `poster-dedupe-db-url-simmer` (the least-privilege `poster_dedupe_rw` DSN for the Supabase poster dedupe store, env `SIMMER_POSTER_DEDUPE_DB_URL`).
    `ops/simmer/deploy.sh simmer --sa-only` creates the topic + SA + all bindings
    (idempotent).
 4. `ops/simmer/deploy.sh simmer` — full run: topic, SA, `simmer-snap`,

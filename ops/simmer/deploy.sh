@@ -20,7 +20,7 @@
 #                          roles/run.invoker                (per *-snap, *-poster)
 #                          roles/secretmanager.secretAccessor (postiz-api-key,
 #                                                              <product>-api-token)
-#                          (+ poster-dedupe-db-url — the poster_dedupe_rw DSN, Supabase
+#                          (+ poster-dedupe-db-url-<product> — the poster_dedupe_rw DSN, Supabase
 #                           schema poster_dedupe; see ops/dedupe/schema.sql)
 #
 # Per product (prefixed <product>):
@@ -81,7 +81,7 @@ SECRET_TOKEN="${PRODUCT}-api-token"
 SECRET_LEDGER="${PRODUCT}-ledger-token"
 # Poster dedupe store (Supabase schema poster_dedupe) — the same news-reactor
 # DB URL secret ops/reflex/deploy.sh pushes; shared by every *-poster.
-SECRET_DEDUPE_DB="${POSTER_DEDUPE_DB_SECRET:-poster-dedupe-db-url}"
+SECRET_DEDUPE_DB="poster-dedupe-db-url-${PRODUCT}"
 
 run(){ if [ "${DRY:-}" = 1 ]; then printf '  + %s\n' "$*"; else "$@"; fi; }
 gc(){ run gcloud "$@" --project="$PROJECT"; }
@@ -207,7 +207,7 @@ deploy_poster(){
     --service-account="$RUNTIME_SA" \
     --memory=512Mi --cpu=1 --timeout=120 \
     --set-env-vars="GCP_PROJECT=${PROJECT},SIMMER_PUBSUB_SUBSCRIPTION=${SUB},SIMMER_API_BASE=https://edge.facades.trade,SIMMER_SNAP_URL=${snap_url}/snap,POSTIZ_API_URL=https://dev.arboryx.ai,SUPABASE_URL=${supabase_url},SUPABASE_ANON_KEY=${supabase_anon}${chan_env}" \
-    --set-secrets="POSTIZ_API_KEY=${SECRET_POSTIZ}:latest,SIMMER_API_TOKEN=${SECRET_TOKEN}:latest,SIMMER_LEDGER_TOKEN=${SECRET_LEDGER}:latest,POSTER_DEDUPE_DB_URL=${SECRET_DEDUPE_DB}:latest"
+    --set-secrets="POSTIZ_API_KEY=${SECRET_POSTIZ}:latest,SIMMER_API_TOKEN=${SECRET_TOKEN}:latest,SIMMER_LEDGER_TOKEN=${SECRET_LEDGER}:latest,SIMMER_POSTER_DEDUPE_DB_URL=${SECRET_DEDUPE_DB}:latest"
   # Pub/Sub push (auth as RUNTIME_SA) invokes the poster:
   gc run services add-iam-policy-binding "$POSTER_SVC" --region="$REGION" \
     --member="serviceAccount:${RUNTIME_SA}" --role="roles/run.invoker"

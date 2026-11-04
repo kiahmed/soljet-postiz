@@ -24,13 +24,13 @@
 #                        roles/run.invoker         (on reflex-poster)
 #                        roles/secretmanager.secretAccessor
 #                                                  (postiz-api-key, reflex-db-url,
-#                                                   poster-dedupe-db-url)
+#                                                   poster-dedupe-db-url-<product>)
 #
 # Reflex's own:
 #   Secret      reflex-db-url   news-reactor's Supabase owner/pooler URL, pushed
 #                               from REFLEX_SUPABASE_DB_URL in .env by --sa-only
 #                               (RLS is on — the anon key can't read the table).
-#   Secret      poster-dedupe-db-url   the LEAST-PRIVILEGE poster_dedupe_rw DSN
+#   Secret      poster-dedupe-db-url-<product>   the LEAST-PRIVILEGE poster_dedupe_rw DSN
 #                               (ops/dedupe/schema.sql) — the poster dedupe store
 #                               for every *-poster. Created by hand, never the
 #                               owner URL; this script only checks it exists.
@@ -81,7 +81,7 @@ SUB="${SUB:-facades.reflex-signal-posts.postiz}"
 SECRET_POSTIZ="${POSTIZ_API_KEY_SECRET:-$(envget POSTIZ_API_KEY_SECRET)}"
 SECRET_POSTIZ="${SECRET_POSTIZ:-postiz-api-key}"
 SECRET_DB="${PRODUCT}-db-url"
-SECRET_DEDUPE_DB="${POSTER_DEDUPE_DB_SECRET:-poster-dedupe-db-url}"
+SECRET_DEDUPE_DB="poster-dedupe-db-url-${PRODUCT}"
 
 run(){ if [ "${DRY:-}" = 1 ]; then printf '  + %s\n' "$*"; else "$@"; fi; }
 gc(){ run gcloud "$@" --project="$PROJECT"; }
@@ -188,7 +188,7 @@ deploy_poster(){
     --service-account="$RUNTIME_SA" \
     --memory=512Mi --cpu=1 --timeout=120 \
     --set-env-vars="GCP_PROJECT=${PROJECT},REFLEX_PUBSUB_SUBSCRIPTION=${SUB},POSTIZ_API_URL=https://dev.arboryx.ai${chan_env}" \
-    --set-secrets="POSTIZ_API_KEY=${SECRET_POSTIZ}:latest,REFLEX_SUPABASE_DB_URL=${SECRET_DB}:latest,POSTER_DEDUPE_DB_URL=${SECRET_DEDUPE_DB}:latest"
+    --set-secrets="POSTIZ_API_KEY=${SECRET_POSTIZ}:latest,REFLEX_SUPABASE_DB_URL=${SECRET_DB}:latest,REFLEX_POSTER_DEDUPE_DB_URL=${SECRET_DEDUPE_DB}:latest"
   # Pub/Sub push (auth as RUNTIME_SA) invokes the poster:
   gc run services add-iam-policy-binding "$POSTER_SVC" --region="$REGION" \
     --member="serviceAccount:${RUNTIME_SA}" --role="roles/run.invoker"

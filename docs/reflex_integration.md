@@ -50,7 +50,7 @@ Reflex post of the week, average move, the biggest one (with its image).
 | `products/facades/reflex_tier.config` | tier (registered in `config_loader._TIER_FILE_BY_ID`) |
 | `src/lib/sources/reflex_posts.py` | read / lock / mark-posted against news-reactor's DB |
 | `bin/reflex_poster.py` | `--serve` (Cloud Run), `--pull` (local), `--event` (one post by id) |
-| `ops/reflex/deploy.sh` | `--sa-only` (secret `reflex-db-url` from .env + IAM; also checks `poster-dedupe-db-url`, the least-privilege dedupe DSN created by hand), `--poster-only`, `--pubsub-only`, `--sub-local` |
+| `ops/reflex/deploy.sh` | `--sa-only` (secret `reflex-db-url` from .env + IAM; also checks `poster-dedupe-db-url-reflex`, the least-privilege dedupe DSN created by hand; mounted as `REFLEX_POSTER_DEDUPE_DB_URL`). Posts read still uses `reflex-db-url` until `ops/dedupe/reflex_posts_grants.sql` is applied with the owner DSN and `REFLEX_POSTS_USE_DEDUPE_ROLE=true` is set), `--poster-only`, `--pubsub-only`, `--sub-local` |
 | `ops/reflex/preflight.sh` | every GCP + .env + DB dependency, green/red |
 
 ## .env

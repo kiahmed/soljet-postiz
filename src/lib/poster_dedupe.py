@@ -8,9 +8,11 @@ the posters get the same three primitives:
   marker / set_marker  a named last-time marker ('gap:<state>', 'last_post')
   count / incr         per-period published-post counters ('day:…', 'week:…')
 
-DSN: ``POSTER_DEDUPE_DB_URL`` ONLY — the least-privilege ``poster_dedupe_rw``
-role (ops/dedupe/schema.sql). There is deliberately no fallback to the owner
-DSN (``REFLEX_SUPABASE_DB_URL``): these are internet-facing services. Set
+DSN: each poster reads its OWN ``<PRODUCT>_POSTER_DEDUPE_DB_URL``
+(MATRIX_/SIMMER_/REFLEX_) — the least-privilege ``poster_dedupe_rw`` role
+(ops/dedupe/schema.sql) in that product's database. There is deliberately no
+shared URL and no fallback to an owner DSN: these are internet-facing
+services. Set
 ``<PRODUCT>_DEDUPE_BACKEND=local`` to force the JSON files (dev / e2e).
 
 Failure semantics match the old Firestore backend: a failed read is treated
@@ -34,15 +36,15 @@ def _log(event: str, **kw) -> None:
     print(json.dumps({"event": event, "component": "poster_dedupe", **kw}), flush=True)
 
 
-def dsn_from_env() -> str:
-    return (os.getenv("POSTER_DEDUPE_DB_URL") or "").strip()
+def dsn_from_env(product: str) -> str:
+    return (os.getenv(f"{product.upper()}_POSTER_DEDUPE_DB_URL") or "").strip()
 
 
 class DedupeStore:
     def __init__(self, product: str, *, dsn: str | None = None, data_dir: Path | None = None):
         self.product = product
         backend = os.getenv(f"{product.upper()}_DEDUPE_BACKEND", "auto").strip().lower()
-        self.dsn = "" if backend == "local" else (dsn if dsn is not None else dsn_from_env())
+        self.dsn = "" if backend == "local" else (dsn if dsn is not None else dsn_from_env(product))
         d = data_dir or DATA_DIR
         self._seen_path = d / f"{product}_poster_dedupe.json"     # sorted list of keys
         self._state_path = d / f"{product}_poster_state.json"     # {"markers":{}, "counters":{}}

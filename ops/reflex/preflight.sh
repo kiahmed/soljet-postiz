@@ -29,7 +29,7 @@ SECRET_POSTIZ="${POSTIZ_API_KEY_SECRET:-$(envget POSTIZ_API_KEY_SECRET)}"; SECRE
 
 RUNTIME_SA="${RUNTIME_SA_ID}@${PROJECT}.iam.gserviceaccount.com"
 SECRET_DB="${PRODUCT}-db-url"
-SECRET_DEDUPE_DB="${POSTER_DEDUPE_DB_SECRET:-poster-dedupe-db-url}"
+SECRET_DEDUPE_DB="poster-dedupe-db-url-${PRODUCT}"
 POSTER_SVC="${PRODUCT}-poster"
 
 # ── output helpers ─────────────────────────────────────────────────────────

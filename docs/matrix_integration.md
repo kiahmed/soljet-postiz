@@ -270,7 +270,7 @@ assumed Matrix would reuse Simmer's topic and images.
 | Deployer SA | `market-agent-sa` | **same SA** | ✅ reuse |
 | Poster service | `simmer-poster` (`bin/simmer_poster.py`, `ops/simmer/poster/`) | `matrix-poster` — **its own image**, `bin/matrix_poster.py` + `ops/matrix/poster/` | ❌ new code, new container, same skeleton |
 | Snap service | `simmer-snap` (`ops/simmer/snap/`, 1 fixed selector) | `matrix-snap` — **its own image**, `ops/matrix/snap/`, multi-view selector (§Screenshots) | ❌ new code, new container, same skeleton |
-| Dedupe store | Supabase `poster_dedupe.posted` (product `simmer`) | Supabase `poster_dedupe.posted` (product `matrix`) | same table, keyed by product — `src/lib/poster_dedupe.py`, `ops/dedupe/schema.sql` |
+| Dedupe store | Supabase `poster_dedupe.posted` (product `simmer`) | Supabase `poster_dedupe.posted` (product `matrix`) | same table, keyed by product; each poster reads its own `<PRODUCT>_POSTER_DEDUPE_DB_URL` (secret `poster-dedupe-db-url-<product>`; Matrix/Simmer = EdgeLane pooler `aws-1-us-east-1.pooler.supabase.com:6543`, user `poster_dedupe_rw.wfezpfswpywsmbnjrbri`) — `src/lib/poster_dedupe.py`, `ops/dedupe/schema.sql` |
 | Source adapter | `SimmerAPI` (`src/lib/sources/simmer_source.py`) | `MatrixAPI` (new; per-moment endpoints, not one) | new code |
 | Recipe/copy | `compose_simmer()` | `compose_matrix()` (§Text/copy) | new code |
 | Secret | `simmer-api-token` | `matrix-api-token` | new secret, same pattern |

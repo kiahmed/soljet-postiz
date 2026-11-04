@@ -183,7 +183,7 @@ You don't subscribe to the topic for a product that can't post.
 - `facades-poster-sa` — the runtime SA all `*-poster` / `*-snap` services and the
   Pub/Sub push auth run as. Resource-scoped roles (robotics-style):
   `pubsub.subscriber` per sub, `run.invoker` per service, `secretAccessor` on
-  `postiz-api-key` + `<product>-api-token` + `poster-dedupe-db-url` (poster dedupe store, least-privilege `poster_dedupe_rw` DSN — not the owner URL).
+  `postiz-api-key` + `<product>-api-token` + `poster-dedupe-db-url-simmer` (poster dedupe store, least-privilege `poster_dedupe_rw` DSN in EdgeLane's DB — not an owner URL; mounted as `SIMMER_POSTER_DEDUPE_DB_URL`). EdgeLane pooler: `aws-1-us-east-1.pooler.supabase.com:6543`, user `poster_dedupe_rw.wfezpfswpywsmbnjrbri`.
 
 `simmer-poster-sub` carries the filter `attributes.product="simmer"` — that was
 Simmer's per-product isolation while the plan was still "one shared topic."

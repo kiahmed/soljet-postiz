@@ -4,8 +4,13 @@ Reflex (facades-news-reactor) writes a FINISHED post here (image, caption,
 hashtags) and announces it on Pub/Sub; bin/reflex_poster.py reads it back at
 publish time and flips `posted`. That flag is the ONLY column we may write.
 
-Connection: the owner/pooler URL (RLS is on — the anon key sees nothing), from
-$REFLEX_SUPABASE_DB_URL (Secret Manager `reflex-db-url` on Cloud Run). This is a
+Connection (RLS is on — the anon key sees nothing): by default the owner/pooler
+URL $REFLEX_SUPABASE_DB_URL (Secret Manager `reflex-db-url` on Cloud Run).
+Once ops/dedupe/reflex_posts_grants.sql is applied (owner DSN), set
+REFLEX_POSTS_USE_DEDUPE_ROLE=true to read/flip with the least-privilege
+$REFLEX_POSTER_DEDUPE_DB_URL (poster_dedupe_rw: SELECT + UPDATE(posted)) instead;
+the opt-in flag exists because that URL is always set on Cloud Run, so merely
+having it must not switch the read before the grants exist. This is a
 different Supabase project from EdgeLane's SUPABASE_URL — never mix them.
 
 Always read the row at publish time: a Reflex re-render updates the row in
@@ -34,7 +39,11 @@ def _row(rec) -> dict | None:
 
 class ReflexPostsDB:
     def __init__(self, url: str | None = None, table: str = "public.best_signal_posts"):
-        self.url = (url or os.getenv("REFLEX_SUPABASE_DB_URL") or "").strip()
+        owner = os.getenv("REFLEX_SUPABASE_DB_URL")
+        role = os.getenv("REFLEX_POSTER_DEDUPE_DB_URL")
+        if os.getenv("REFLEX_POSTS_USE_DEDUPE_ROLE", "").strip().lower() == "true":
+            owner, role = role, owner          # prefer the least-privilege role
+        self.url = (url or owner or role or "").strip()
         self.table = table
 
     @property

@@ -11,11 +11,14 @@ Applies ops/dedupe/schema.sql first. Idempotent — re-run it after the posters
 are redeployed to pick up anything the old Firestore-backed revisions wrote in
 between (posted rows keep the newest posted_at; counters/markers take the max).
 
-  .venv/bin/python ops/dedupe/migrate_from_firestore.py --project <gcp-project> [--dry-run]
+  .venv/bin/python ops/dedupe/migrate_from_firestore.py --project <gcp-project> \
+      [--product matrix|simmer|reflex ...] [--dsn-env VAR] [--dry-run]
 
-DSN: the OWNER DSN, REFLEX_SUPABASE_DB_URL (read from .env) — it applies the
-schema/role. This is the only place the owner DSN is used for dedupe; the
-posters themselves use the least-privilege POSTER_DEDUPE_DB_URL.
+--product limits the copy to those products (default: all three); --dsn-env
+names the env var (read from .env) holding the OWNER DSN of the database to
+write (default REFLEX_SUPABASE_DB_URL = news-reactor's; use EdgeLane's owner
+DSN var for matrix/simmer). The owner DSN applies the schema/role and is used
+only here; the posters use their own least-privilege <PRODUCT>_POSTER_DEDUPE_DB_URL.
 Needs google-cloud-firestore + gcloud ADC with Firestore read on the project.
 """
 from __future__ import annotations
@@ -46,11 +49,11 @@ def _ts(v, fallback: datetime) -> datetime:
     return fallback
 
 
-def read_firestore(project: str) -> dict[str, list]:
+def read_firestore(project: str, products=PRODUCTS) -> dict[str, list]:
     from google.cloud import firestore
     fs = firestore.Client(project=project)
     out = {}
-    for p in PRODUCTS:
+    for p in products:
         docs = []
         for snap in fs.collection(f"{p}_poster_dedupe").stream():
             docs.append((snap.id, snap.to_dict() or {}, snap.create_time))
@@ -80,18 +83,23 @@ def plan(data: dict[str, list]):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--project", default=os.getenv("GCP_PROJECT"), help="GCP project with the collections")
+    ap.add_argument("--product", action="append", choices=PRODUCTS,
+                    help="product to copy (repeatable; default: all)")
+    ap.add_argument("--dsn-env", default="REFLEX_SUPABASE_DB_URL",
+                    help="env var holding the OWNER DSN of the target database")
     ap.add_argument("--dry-run", action="store_true", help="read + report, write nothing")
     a = ap.parse_args()
     load_dotenv()
     if not a.project:
         ap.error("--project (or GCP_PROJECT) is required")
-    dsn = os.getenv("REFLEX_SUPABASE_DB_URL", "").strip()
+    products = tuple(a.product or PRODUCTS)
+    dsn = os.getenv(a.dsn_env, "").strip()
     if not dsn and not a.dry_run:
-        ap.error("REFLEX_SUPABASE_DB_URL (owner DSN) is unset")
+        ap.error(f"{a.dsn_env} (owner DSN) is unset")
 
-    data = read_firestore(a.project)
+    data = read_firestore(a.project, products)
     posted, markers, counters = plan(data)
-    for p in PRODUCTS:
+    for p in products:
         print(f"firestore {p}_poster_dedupe: {len(data[p])} docs")
     print(f"plan: posted={len(posted)} markers={len(markers)} counters={len(counters)}")
     if a.dry_run:
