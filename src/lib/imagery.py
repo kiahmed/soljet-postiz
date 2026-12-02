@@ -96,6 +96,9 @@ def auto_media(tier: Tier, bundle: PostBundle, recipe_name: str,
 
     ctx = bundle.context or {}
 
+    if kind == "ripple" and ripple_image_source(tier) == "render":
+        img = _ripple_chain_image(ctx)
+        return [img] if img else []
     if kind in ("graph", "ripple"):
         graph = _og_graph_image(tier, bundle.source_id, ctx, kind=kind)
         return [graph] if graph else []
@@ -320,6 +323,29 @@ def _og_card_image(ctx: dict) -> Path | None:
         return out
     except Exception:  # noqa: BLE001 — degrade to the next ladder step / link card
         return None
+
+
+def ripple_image_source(tier: Tier) -> str:
+    """RIPPLE_IMAGE_SOURCE: "bucket" (default — CKG's pre-rendered poster under
+    RENDER_GCS_MINI_PREFIX) or "render" (the poster draws a chain-only mini graph itself)."""
+    return str(tier.raw.get("RIPPLE_IMAGE_SOURCE", "bucket") or "bucket").strip().lower()
+
+
+def _ripple_chain_image(ctx: dict) -> Path | None:
+    """Draw the ripple chain (src/lib/ripple_image.py); None if the card has no drawable chain."""
+    from . import ripple
+    from .ripple_image import render_chain
+    card = ctx.get("card")
+    chain = ripple.pick_chain(card) if isinstance(card, dict) else None
+    if not chain:
+        return None
+    key = _hash(json.dumps([chain["nodes"], [(e.get("rel"), e.get("from"), e.get("evidence_type")) for e in chain["edges"]],
+                            len(card.get("entities") or [])], sort_keys=True))
+    out = CACHE_DIR / f"ripple_{key}.png"
+    if out.exists() and out.stat().st_size > 5000:
+        return out
+    ok = render_chain(chain, out, n_entities=len(card.get("entities") or []))
+    return out if ok else None
 
 
 def _og_graph_image(tier: Tier, card_id: str, ctx: dict, kind: str = "graph") -> Path | None:

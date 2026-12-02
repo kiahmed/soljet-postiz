@@ -41,7 +41,7 @@ from src.lib import card_images, content_cache
 from src.lib.channel_dispatch import (
     channel_label, channel_media, channel_parts, cleanup_attach, deep_link_from_text)
 from src.lib.config_loader import Tier, known_tiers, load_tier
-from src.lib.imagery import auto_media
+from src.lib.imagery import auto_media, ripple_image_source
 from src.lib import posted_log
 from src.lib.posted_log import mark_posted, pending_ids_for, posted_ids_for
 from src.lib.postiz_client import PostizClient
@@ -179,7 +179,9 @@ def _ready(tier: Tier, source_id: str, kind: str) -> bool:
     """Does this item have the image its kind needs? card -> rendered card
     PNG; graph -> rendered entity-subgraph PNG. Fails closed either way."""
     if kind == "ripple":
-        return card_images.has_mini(tier, source_id)
+        # RIPPLE_IMAGE_SOURCE="render": the poster draws the image from the card's chain
+        # (the picker already required a usable chain), so no bucket object is needed.
+        return True if ripple_image_source(tier) == "render" else card_images.has_mini(tier, source_id)
     return card_images.has_graph(tier, source_id) if kind == "graph" \
         else card_images.has_render(tier, source_id)
 

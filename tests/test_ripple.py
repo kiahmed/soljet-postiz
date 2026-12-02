@@ -69,3 +69,14 @@ for bad in ("@[", "urn:li", "http", "$NVDA", "#x"):
 assert "fake" not in ht.splitlines(), ht      # the name's own newline must not start a new line
 assert "Who has more riding on this:" in ht and "\n\n" in ht, ht
 print("ALL PASS")
+
+# --- chain image drawn by the poster (RIPPLE_IMAGE_SOURCE="render") ---
+import tempfile
+from src.lib.ripple_image import render_chain
+d = Path(tempfile.mkdtemp())
+assert render_chain(ch, d / "c3.png", n_entities=6) and (d / "c3.png").stat().st_size > 5000          # 3-node chain
+assert render_chain(ripple.pick_chain(riv), d / "c2.png", n_entities=2)                                 # rivalry, 2 nodes
+assert not render_chain({"nodes": ["only one"], "edges": []}, d / "bad.png")                            # nothing drawable
+long = {"nodes": ["A" * 200, "B", "Very Long Company Name Incorporated Holdings Group Limited"], "edges": ch["edges"]}
+assert render_chain(long, d / "long.png", n_entities=9)                                                  # long names don't crash
+print("IMAGE TESTS PASS")

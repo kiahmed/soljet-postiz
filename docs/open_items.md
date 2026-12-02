@@ -75,6 +75,13 @@ deterministic text (CKG's mechanism, CKG hashtags, either/or question), company 
 edges, link to the company's Graph Explorer view. Switches: `RIPPLE_POST_LINKEDIN_ENABLED` / `_X_ENABLED` are
 **"false"** in the robotics `tier.config`, and the schedule row is commented out in `channels.conf`.
 Interim image = the existing `graphs/` poster (`RENDER_GCS_MINI_PREFIX="graphs"`) until CKG ships `minis/`.
+**Poster-drawn chain image (2026-12-02, built, OFF):** `RIPPLE_IMAGE_SOURCE="render"` makes the poster draw a
+chain-only mini graph itself (`src/lib/ripple_image.py`: 2–3 companies, arrows pointing the real way with the
+relationship on each, solid = reported / dashed = inferred, "+N more companies" hint, light theme, 2400x1260) instead of
+using a CKG bucket image — so a mini-graph set from CKG is optional. Default `"bucket"` (today's live behaviour).
+Tested on 3 live cards. CKG's ticket R3 (mini render) is therefore no longer required to go live; the layer
+colouring (R4) is the main thing a CKG render would still add.
+
 **Existing schedule posts ripple (RIPPLE_REPLACES, 2026-12-02):** `RIPPLE_REPLACES="card,graph"` makes the
 existing card and graph slots post the ripple format instead (same schedule, same bookkeeping keys); a
 catalyst already posted in ANY format (card, graph, ripple) is never picked again; if `RIPPLE_POST_<CH>_ENABLED`

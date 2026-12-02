@@ -1091,3 +1091,6 @@ and never tag the far company. Image: `RENDER_GCS_MINI_PREFIX` (interim `graphs/
 `RIPPLE_REPLACES="card,graph"` (tier.config): the existing card/graph schedule slots post ripple instead — no schedule
 change. Pool = catalysts not yet posted in any format; no eligible catalyst → the slot posts nothing. Switch
 `RIPPLE_POST_LINKEDIN_ENABLED="false"` or empty `RIPPLE_REPLACES` to roll back to the old format.
+
+`RIPPLE_IMAGE_SOURCE="render"` (tier.config; default `"bucket"`): the poster draws the chain-only mini graph itself
+(`src/lib/ripple_image.py`) instead of reading CKG's image from `RENDER_GCS_MINI_PREFIX`.
