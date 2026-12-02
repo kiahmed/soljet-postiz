@@ -19,6 +19,7 @@ CKG text only ever becomes pixels (no path, shell or markup).
 """
 from __future__ import annotations
 
+import colorsys
 import hashlib
 import math
 import random
@@ -26,7 +27,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-RENDER_VERSION = "4"      # bump when the drawing changes: it is part of the imagery cache key
+RENDER_VERSION = "5"      # bump when the drawing changes: it is part of the imagery cache key
 MAX_EDGES = 200           # CKG cards carry a handful; bound the drawing work regardless
 MAX_NODES = 6             # cards with more companies are focused (the chain + strongest neighbours)
 
@@ -107,7 +108,11 @@ def card_heat(edges: list[dict]) -> dict[str, float]:
 
 def _heat_rgb(h: float):
     t = max(0.0, min(1.0, h or 0.0))
-    return tuple(int(round(_lerp(COOL[i], WARM[i], t))) for i in range(3))
+    rgb = [_lerp(COOL[i], WARM[i], t) / 255 for i in range(3)]
+    # A straight blue->coral blend goes dull mauve in the middle; lift saturation there (poster-only).
+    hh, ll, ss = colorsys.rgb_to_hls(*rgb)
+    ss = min(1.0, ss * (1 + 0.9 * 4 * t * (1 - t)))
+    return tuple(int(round(c * 255)) for c in colorsys.hls_to_rgb(hh, ll, ss))
 
 
 # ------------------------------------------------------------------ selection
@@ -314,7 +319,7 @@ def render_card_graph(card: dict, out: Path, *, chain: dict | None = None,
     for n in names:
         x, y = pos[n]
         r = size[n] / 2
-        fade = 0.75 if (story is not None and not no_story and n not in story) else 1.0
+        fade = 0.88 if (story is not None and not no_story and n not in story) else 1.0
         d.ellipse([x - r, y - r, x + r, y + r], fill=_mix(_heat_rgb(heat.get(n, 0.0)), bg, fade),
                   outline=_mix(_rgb(BORDER), bg, fade), width=max(2, int(1.5 * SCALE * U)))
         tk = (ents.get(n) or {}).get("ticker")
