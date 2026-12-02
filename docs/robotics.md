@@ -1087,3 +1087,7 @@ entities and a usable edge (not flagged / speculative / invalidated); new cataly
 the backlog; a company is not the subject again for `RIPPLE_COOLDOWN_DAYS` (21). Inferred links read "Possible …"
 and never tag the far company. Image: `RENDER_GCS_MINI_PREFIX` (interim `graphs/`). Off by default
 (`RIPPLE_POST_<CHANNEL>_ENABLED`).
+
+`RIPPLE_REPLACES="card,graph"` (tier.config): the existing card/graph schedule slots post ripple instead — no schedule
+change. Pool = catalysts not yet posted in any format; no eligible catalyst → the slot posts nothing. Switch
+`RIPPLE_POST_LINKEDIN_ENABLED="false"` or empty `RIPPLE_REPLACES` to roll back to the old format.

@@ -74,7 +74,11 @@ deterministic text (CKG's mechanism, CKG hashtags, either/or question), company 
 edges, link to the company's Graph Explorer view. Switches: `RIPPLE_POST_LINKEDIN_ENABLED` / `_X_ENABLED` are
 **"false"** in the robotics `tier.config`, and the schedule row is commented out in `channels.conf`.
 Interim image = the existing `graphs/` poster (`RENDER_GCS_MINI_PREFIX="graphs"`) until CKG ships `minis/`.
-To go live: set `RIPPLE_POST_LINKEDIN_ENABLED="true"`, uncomment the `ripple` row, `make scheduler-restart`.
+**Existing schedule posts ripple (RIPPLE_REPLACES, 2026-12-02):** `RIPPLE_REPLACES="card,graph"` makes the
+existing card and graph slots post the ripple format instead (same schedule, same bookkeeping keys); a
+catalyst already posted in ANY format (card, graph, ripple) is never picked again; if `RIPPLE_POST_<CH>_ENABLED`
+is "false" or `RIPPLE_REPLACES` is empty the slot posts the old format — that is the instant rollback.
+The separate `ripple` schedule row is not needed in this mode.
 Preview: `make post-preview TIER=arboryx.robotics CHANNEL=linkedin KIND=ripple` (after enabling the switch).
 Not built yet: LLM polish of the hook (deterministic text only — decision D.3), the layer/chokepoint format,
 format-mix weights (cards ~1 in 5 is today the existing card schedule, unchanged), a "date tag" for backlog cards.

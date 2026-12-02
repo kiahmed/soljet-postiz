@@ -200,6 +200,19 @@ def _kind_channel_enabled(tier: Tier, kind: str, label: str) -> bool:
     return str(tier.raw.get(key, "true")).strip().lower() != "false"
 
 
+def _ripple_replaces(tier: Tier) -> set[str]:
+    """Scheduled kinds that post the ripple (mini-graph) format instead —
+    RIPPLE_REPLACES="card,graph" in tier.config. Empty/unset = old behaviour
+    for every slot (also the instant rollback)."""
+    return {k.strip() for k in str(tier.raw.get("RIPPLE_REPLACES", "") or "").split(",") if k.strip()}
+
+
+def _run_labels(tier: Tier, channel: str | None) -> list[str]:
+    ids = integration_ids_for(tier)
+    labs = [channel_label(tier, i) for i in ids]
+    return [l for l in labs if not channel or l.lower() == channel.lower()]
+
+
 def _ripple_cooled(tkey: str, tier: Tier) -> set[str]:
     """Companies featured by a ripple post within RIPPLE_COOLDOWN_DAYS (default 21) —
     same rule as the weekly digest, so one company isn't the subject every week."""
@@ -210,14 +223,15 @@ def _ripple_cooled(tkey: str, tier: Tier) -> set[str]:
         days = 21
     cut = datetime.now(timezone.utc) - timedelta(days=days)
     out: set[str] = set()
-    for row in posted_log.all_entries(tkey):
-        try:
-            when = datetime.fromisoformat(row["posted_at"])
-            keys = (json.loads(row.get("response") or "{}") or {}).get("keys") or []
-        except (ValueError, TypeError, json.JSONDecodeError):
-            continue
-        if when >= cut:
-            out.update(keys)
+    for k in {tkey, _bk(tier.id, "card"), _bk(tier.id, "graph"), _bk(tier.id, "ripple")}:
+        for row in posted_log.all_entries(k):
+            try:
+                when = datetime.fromisoformat(row["posted_at"])
+                keys = (json.loads(row.get("response") or "{}") or {}).get("keys") or []
+            except (ValueError, TypeError, json.JSONDecodeError):
+                continue
+            if when >= cut:
+                out.update(keys)
     return out
 
 
@@ -252,7 +266,7 @@ def pick_unposted(tier: Tier, since, *, oldest: bool = False,
                   ready_only: bool = False,
                   exclude: set[str] | None = None,
                   want_channels: set[str] | None = None,
-                  kind: str = "card") -> str | None:
+                  kind: str = "card", track_kind: str | None = None) -> str | None:
     """Newest (default) or oldest unposted item from the tier's PRIMARY source.
 
     Each tier's DATA_SOURCE_1 is its intended daily feed (arboryx→firestore
@@ -270,7 +284,7 @@ def pick_unposted(tier: Tier, since, *, oldest: bool = False,
     from _common import build_source  # local import keeps module load cheap
     if not tier.sources:
         return None
-    tkey = _bk(tier.id, kind)
+    tkey = _bk(tier.id, track_kind or kind)
     # in-flight (QUEUE'd, not yet terminal) items count as taken — re-posting
     # them is how duplicates happen once the workers recover.
     # Channel-aware 'done': a card is only finished when every channel we'd post
@@ -293,7 +307,16 @@ def pick_unposted(tier: Tier, since, *, oldest: bool = False,
         if sid not in done and (not want_channels or want_channels <= chs):
             done.add(sid)
     posted = done | pending_ids_for(tkey) | (exclude or set())
-    cooled = _ripple_cooled(tkey, tier) if kind == "ripple" else set()
+    cooled: set[str] = set()
+    if kind == "ripple":
+        # The new format covers catalysts NOT yet posted in ANY format (card, graph,
+        # ripple) — never re-post a catalyst that already went out — and a company
+        # that was a ripple subject recently sits out RIPPLE_COOLDOWN_DAYS.
+        for k in ("card", "graph", "ripple"):
+            ok_ = _bk(tier.id, k)
+            if ok_ != tkey:
+                posted |= set(posted_log.published_channels(ok_)) | pending_ids_for(ok_)
+        cooled = _ripple_cooled(tkey, tier)
     # A card tier must never surface an item without the image its kind needs:
     # an `attach` channel would publish it imageless. Not optional for
     # kind="graph" — --ready-only only ADDS to this for kind="card".
@@ -514,7 +537,17 @@ def run_tier(tier_id: str, *, push: bool, since, regenerate: bool = False,
         result["status"] = "error"
         return result
 
-    tkey = _bk(tier.id, kind)
+    # RIPPLE_REPLACES (tier.config): the existing card/graph schedule slots post the
+    # ripple format instead — bookkeeping stays under the slot's own key (track_kind)
+    # so the DLQ/pending/content-cache semantics are unchanged. Falls back to the old
+    # format if the ripple switch is off for a channel (= instant rollback).
+    track_kind = kind
+    if kind in _ripple_replaces(tier):
+        labs = _run_labels(tier, channel)
+        if labs and all(_kind_channel_enabled(tier, "ripple", l) for l in labs):
+            kind = "ripple"
+            result["kind"] = "ripple"
+    tkey = _bk(tier.id, track_kind)
     if push:
         reconcile_pending(tkey)   # settle in-flight posts BEFORE picking
 
@@ -537,7 +570,7 @@ def run_tier(tier_id: str, *, push: bool, since, regenerate: bool = False,
 
     want = {channel_label(tier, i) for i in iids}
     source_id = pick_unposted(tier, since, oldest=oldest, ready_only=ready_only,
-                              exclude=exclude, want_channels=want, kind=kind)
+                              exclude=exclude, want_channels=want, kind=kind, track_kind=track_kind)
     if not source_id:
         # Distinguish 'backlog empty' from 'every card filtered out because the
         # renders are unreachable' — otherwise a broken KG mount looks identical
@@ -564,6 +597,10 @@ def run_tier(tier_id: str, *, push: bool, since, regenerate: bool = False,
     # prior run) — so the push publishes exactly what was previewed and never
     # silently re-composes different text. --regenerate forces a fresh compose.
     cached = None if regenerate else content_cache.load(tkey, source_id)
+    # The slot's cache key is shared by the card/graph and ripple formats (RIPPLE_REPLACES):
+    # never replay text staged in the other format (a failed run, or a rollback).
+    if cached and (cached.get("source_type") == "ripple") != (kind == "ripple"):
+        cached = None
     if cached:
         source_type = cached.get("source_type", "")
         text = cached["text"]
