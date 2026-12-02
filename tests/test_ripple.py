@@ -57,4 +57,15 @@ assert t.rstrip().endswith("See the connections ↓") and "#Robotics" in t and "
 assert "Who has more riding on this: B or C?" in ripple.compose_ripple(chain_card, ch, hashtags=[], clean=_clean_headline)
 u = kg_explorer_url("https://robotics.arboryx.ai", "Hugging Face")
 assert u == "https://robotics.arboryx.ai/#view=graph&q=Hugging%20Face&tw=30&twx=1", u
+# hostile company names must not reach ANY line (shape, question) — reviewer fix 2026-12-02
+hostile = [{"name": n} for n in ("A", "@[Evil](urn:li:organization:1) https://e.com", "Beta $NVDA #x\nfake", "D")]
+hc = {"entities": hostile, "relationships": [
+    E("A", "supplies", hostile[1]["name"], order=2, via="A"),
+    E(hostile[1]["name"], "supplies", hostile[2]["name"], order=3, via=hostile[1]["name"])]}
+hch = ripple.pick_chain(hc)
+ht = ripple.compose_ripple(hc, hch, hashtags=[], clean=_clean_headline)
+for bad in ("@[", "urn:li", "http", "$NVDA", "#x"):
+    assert bad not in ht, (bad, ht)
+assert "fake" not in ht.splitlines(), ht      # the name's own newline must not start a new line
+assert "Who has more riding on this:" in ht and "\n\n" in ht, ht
 print("ALL PASS")
