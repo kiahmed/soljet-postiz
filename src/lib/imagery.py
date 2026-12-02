@@ -97,7 +97,11 @@ def auto_media(tier: Tier, bundle: PostBundle, recipe_name: str,
     ctx = bundle.context or {}
 
     if kind == "ripple" and ripple_image_source(tier) == "render":
-        img = _ripple_chain_image(tier, ctx)
+        try:
+            img = _ripple_chain_image(tier, ctx)
+        except Exception as e:  # noqa: BLE001 — a failed drawing must not abort the run
+            print(f"    [warn] ripple image render failed: {e}", file=sys.stderr)
+            img = None
         return [img] if img else []
     if kind in ("graph", "ripple"):
         graph = _og_graph_image(tier, bundle.source_id, ctx, kind=kind)

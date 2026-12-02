@@ -622,6 +622,15 @@ def run_tier(tier_id: str, *, push: bool, since, regenerate: bool = False,
         text = bundle.text
         parts = bundle.parts if bundle.parts else split_for_thread(bundle.text)
         media_paths = auto_media(tier, bundle, "single", kind=kind)
+        if kind == "ripple" and not media_paths:
+            # A ripple post IS its picture: no image -> skip this catalyst (and, on a real run,
+            # park it in the failure log so the slot does not pick the same card every fire).
+            print(f"[{tier_id}] {source_id} SKIPPED — ripple image could not be produced", file=sys.stderr)
+            if push:
+                for i in iids:
+                    posted_log.mark_failed(tkey, source_id, channel_label(tier, i), "NO_IMAGE: ripple image could not be produced")
+            result["status"] = "failed"
+            return result
         content_cache.save(tkey, source_id, source_type=source_type, text=text,
                            parts=parts, media_paths=[str(m) for m in media_paths])
         staged = False
