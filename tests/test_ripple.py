@@ -94,4 +94,5 @@ hostile_card = dict(card, headline="<script>alert(1)</script> %s {x} " + "H" * 5
                     relationships=[E("A", "supplies", "@[Evil](urn:li:organization:1) " + "N" * 3000),
                                    E("@[Evil](urn:li:organization:1) " + "N" * 3000, "supplies", "C")])
 assert ri.render_card_graph(hostile_card, d / "h.png")                                                   # long/hostile text is just pixels
+assert ri._font(True, 34).size > 30 and ri._font(False, 9).size > 8      # a real TrueType font, not PIL's tiny default
 print("IMAGE TESTS PASS")

@@ -27,7 +27,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-RENDER_VERSION = "5"      # bump when the drawing changes: it is part of the imagery cache key
+RENDER_VERSION = "6"      # bump when the drawing changes: it is part of the imagery cache key
 MAX_EDGES = 200           # CKG cards carry a handful; bound the drawing work regardless
 MAX_NODES = 6             # cards with more companies are focused (the chain + strongest neighbours)
 
@@ -45,15 +45,18 @@ COOL, WARM = (120, 190, 240), (255, 102, 71)
 
 # ------------------------------------------------------------------ helpers
 
+_FONTS = Path(__file__).resolve().parents[2] / "assets" / "fonts"   # shipped with the repo: the scheduler container has NO system fonts
+
+
 def _font(bold: bool, css_px: float):
-    paths = (("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-              "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf") if bold else
-             ("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-              "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))
+    paths = ((str(_FONTS / "LiberationSans-Bold.ttf"), "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf") if bold else
+             (str(_FONTS / "LiberationSans-Regular.ttf"), "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))
     for p in paths:
         if Path(p).exists():
             return ImageFont.truetype(p, max(8, int(round(css_px * U))))
-    return ImageFont.load_default()
+    # PIL's built-in font is a ~10px bitmap: an unreadable image must never go out. Raising makes the
+    # run skip this catalyst (renderer crash path: logged, not parked).
+    raise RuntimeError("ripple_image: no TrueType font available (assets/fonts missing?)")
 
 
 def _lerp(a, b, t):
