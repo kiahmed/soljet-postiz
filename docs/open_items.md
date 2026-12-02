@@ -93,6 +93,14 @@ Preview: `make post-preview TIER=arboryx.robotics CHANNEL=linkedin KIND=ripple` 
 Not built yet: LLM polish of the hook (deterministic text only — decision D.3), the layer/chokepoint format,
 format-mix weights (cards ~1 in 5 is today the existing card schedule, unchanged), a "date tag" for backlog cards.
 
+**Status 2026-12-02 evening (all reviewed unless noted):** LIVE on LinkedIn — existing card/graph slots post ripple
+(311b025, 3ce12ec) with the poster-drawn graph (`RIPPLE_IMAGE_SOURCE="render"`, c711a16; renderer 7df7e05, guard fix
+e6ecc8b). Filed with CKG: `ticket-mini-graph-posting` (R1 order labels, R5 legend still wanted; R2/R3/R4 withdrawn) and
+`ticket-poster-draws-own-graphs` (CKG may stop rendering `graphs/` for us — told NOT to stop until we confirm; both
+uncommitted in their public repo, strategy details trimmed). Still open: decisions D.1–D.6, LLM-polished hook,
+layer/chokepoint format, backlog date tag, card-vs-ripple mix tuning (slots currently 6/day all ripple), X resume,
+a follow-up to CKG confirming when `graphs/` is safe to stop, pushing the local commits.
+
 ### C. Why "missing links" mattered, in plain words
 (Filed with CKG as R1 in the ticket above.)
 - CKG now labels each edge: order 1 = the story, order 2 = a company hit by it, order 3 = a company
