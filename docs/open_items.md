@@ -66,7 +66,8 @@ N days before it was confirmed") — needs CKG's lifecycle detector, which is of
 (`<site>/#view=graph&q=<company>&tw=30&twx=1`, built in `kg_explorer_url`). UTM-tag the format
 (ripple / card / layer / recap) so GA shows which formats bring clicks; review after 2 weeks.
 
-**Build status (2026-12-02): poster side BUILT, OFF.** New post kind `ripple`
+**LIVE on LinkedIn since 2026-12-02 ~20:00 UTC** (`RIPPLE_REPLACES="card,graph"`, `RIPPLE_POST_LINKEDIN_ENABLED="true"`; commits 9c7aa2b, 3ce12ec; rollback = set either off). First scheduled ripple post: the 22:00 UTC card slot.
+**Build status (2026-12-02): poster side BUILT.** New post kind `ripple`
 (`src/lib/ripple.py`, `recipe_ripple`, `bin/daily.py --kind ripple`, scheduler plumbing, `tests/test_ripple.py`):
 chain picker (order-3 chain → order-2 → best edge for unlabelled cards), gate (card confidence ≥ 0.80,
 ≥ 3 entities, a usable edge), 21-day per-company cooldown (new catalysts first, then backlog by score),
