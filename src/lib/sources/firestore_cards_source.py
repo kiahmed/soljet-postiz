@@ -22,6 +22,9 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 from .base import Source
 
 
+_EDGE_COUNTS: dict = {}
+
+
 class FirestoreCards(Source):
     def __init__(self, gcp_project: str, collection: str, stats_doc: str = "", **_):
         # Empty (unset ${GCP_PROJECT}) → fall back to the gcloud ADC default project.
@@ -75,6 +78,25 @@ class FirestoreCards(Source):
         except Exception:  # noqa: BLE001
             return {}
         return (snap.to_dict() or {}).get("stats", {}) if snap.exists else {}
+
+    def graph_edge_counts(self) -> dict[str, int]:
+        """{company: edge_count} from the sector graph doc (the same doc as stats/insights):
+        node size = connections in the poster-drawn graphs, as on the site. Cached 15 min per
+        process; {} when unavailable (the renderer then uses the card's own degree)."""
+        import time
+        if not self.stats_doc:
+            return {}
+        hit = _EDGE_COUNTS.get(self.stats_doc)
+        if hit and time.time() - hit[0] < 900:
+            return hit[1]
+        try:
+            snap = self.client.document(self.stats_doc).get()
+            nodes = (((snap.to_dict() or {}).get("graph") or {}).get("nodes") or []) if snap.exists else []
+        except Exception:  # noqa: BLE001
+            return {}
+        out = {n["id"]: int(n.get("edge_count") or 0) for n in nodes if isinstance(n, dict) and n.get("id")}
+        _EDGE_COUNTS[self.stats_doc] = (time.time(), out)
+        return out
 
     def recap_week(self, week: str) -> dict | None:
         """CKG's write-once recap record for an ISO week (`<YYYY-Www>`), at

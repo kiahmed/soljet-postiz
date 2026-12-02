@@ -1093,4 +1093,5 @@ change. Pool = catalysts not yet posted in any format; no eligible catalyst → 
 `RIPPLE_POST_LINKEDIN_ENABLED="false"` or empty `RIPPLE_REPLACES` to roll back to the old format.
 
 `RIPPLE_IMAGE_SOURCE="render"` (tier.config; default `"bucket"`): the poster draws the chain-only mini graph itself
-(`src/lib/ripple_image.py`) instead of reading CKG's image from `RENDER_GCS_MINI_PREFIX`.
+(`src/lib/ripple_image.py`, CKG's poster style, all evidence types, focused on the chain when a card has more than 6
+companies) instead of reading CKG's image from `RENDER_GCS_MINI_PREFIX`.

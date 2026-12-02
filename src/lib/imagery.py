@@ -97,7 +97,7 @@ def auto_media(tier: Tier, bundle: PostBundle, recipe_name: str,
     ctx = bundle.context or {}
 
     if kind == "ripple" and ripple_image_source(tier) == "render":
-        img = _ripple_chain_image(ctx)
+        img = _ripple_chain_image(tier, ctx)
         return [img] if img else []
     if kind in ("graph", "ripple"):
         graph = _og_graph_image(tier, bundle.source_id, ctx, kind=kind)
@@ -331,20 +331,33 @@ def ripple_image_source(tier: Tier) -> str:
     return str(tier.raw.get("RIPPLE_IMAGE_SOURCE", "bucket") or "bucket").strip().lower()
 
 
-def _ripple_chain_image(ctx: dict) -> Path | None:
-    """Draw the ripple chain (src/lib/ripple_image.py); None if the card has no drawable chain."""
+def _ripple_chain_image(tier: Tier, ctx: dict) -> Path | None:
+    """Draw the catalyst's mini graph in CKG's poster style (src/lib/ripple_image.py);
+    None if the card has nothing drawable."""
     from . import ripple
-    from .ripple_image import RENDER_VERSION, render_chain
+    from .ripple_image import RENDER_VERSION, render_card_graph
     card = ctx.get("card")
-    chain = ripple.pick_chain(card) if isinstance(card, dict) else None
-    if not chain:
+    if not isinstance(card, dict):
         return None
-    key = _hash(json.dumps([RENDER_VERSION, chain["nodes"], [(e.get("rel"), e.get("from"), e.get("evidence_type")) for e in chain["edges"]],
-                            len(card.get("entities") or [])], sort_keys=True))
+    chain = ripple.pick_chain(card)
+    counts: dict = {}
+    try:   # node size = connections, from the sector graph doc (same source as the site)
+        from .sources.factory import build_source
+        src = build_source(tier.sources[0], tier)
+        counts = src.graph_edge_counts() if hasattr(src, "graph_edge_counts") else {}
+    except Exception:  # noqa: BLE001 — fall back to the card's own degree
+        counts = {}
+    names = [e.get("name") for e in (card.get("entities") or []) if isinstance(e, dict)]
+    key = _hash(json.dumps([RENDER_VERSION, card.get("card_id"), card.get("headline"), card.get("date"),
+                            [(e.get("from"), e.get("to"), e.get("rel"), round(ripple._num(e.get("confidence")), 2),
+                              e.get("evidence_type"), e.get("status"), e.get("in_story"))
+                             for e in (card.get("relationships") or []) if isinstance(e, dict)],
+                            [(n, counts.get(n)) for n in names]], sort_keys=True, default=str))
     out = CACHE_DIR / f"ripple_{key}.png"
     if out.exists() and out.stat().st_size > 5000:
         return out
-    ok = render_chain(chain, out, n_entities=len(card.get("entities") or []))
+    ok = render_card_graph(card, out, chain=chain, edge_counts=counts,
+                           sector=(tier.raw.get("SECTORS", "").split(",")[0].strip() or "Robotics").title())
     return out if ok else None
 
 

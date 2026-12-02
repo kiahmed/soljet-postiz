@@ -70,13 +70,28 @@ assert "fake" not in ht.splitlines(), ht      # the name's own newline must not 
 assert "Who has more riding on this:" in ht and "\n\n" in ht, ht
 print("ALL PASS")
 
-# --- chain image drawn by the poster (RIPPLE_IMAGE_SOURCE="render") ---
+# --- mini graph drawn by the poster in CKG's style (RIPPLE_IMAGE_SOURCE="render") ---
 import tempfile
-from src.lib.ripple_image import render_chain
+from src.lib import ripple_image as ri
 d = Path(tempfile.mkdtemp())
-assert render_chain(ch, d / "c3.png", n_entities=6) and (d / "c3.png").stat().st_size > 5000          # 3-node chain
-assert render_chain(ripple.pick_chain(riv), d / "c2.png", n_entities=2)                                 # rivalry, 2 nodes
-assert not render_chain({"nodes": ["only one"], "edges": []}, d / "bad.png")                            # nothing drawable
-long = {"nodes": ["A" * 200, "B", "Very Long Company Name Incorporated Holdings Group Limited"], "edges": ch["edges"]}
-assert render_chain(long, d / "long.png", n_entities=9)                                                  # long names don't crash
+card = {"card_id": "T-1", "headline": "Acme Unveils Widget", "date": "2026-12-01", "story_names_entities": True,
+        "entities": [{"name": n, "in_story": True} for n in ("A", "B", "C", "D", "E", "F")],
+        "relationships": [E("A", "supplies", "B", order=2, via="A"),
+                          E("B", "supplies", "C", order=3, via="B", evidence_type="inferred"),
+                          E("A", "competes_with", "D", evidence_type="speculative", in_story=False),
+                          E("E", "partners_with", "A", evidence_type="web_grounded")]}
+assert ri.render_card_graph(card, d / "g.png", chain=ripple.pick_chain(card), edge_counts={"A": 40, "B": 3}), "6 entities, all evidence types"
+assert (d / "g.png").stat().st_size > 5000
+nodes, edges = ri.select(card, ripple.pick_chain(card))
+assert len(nodes) == 6 and len(edges) == 4                       # <= 6 companies: drawn in full (inferred + speculative too)
+big = dict(card, entities=[{"name": n} for n in "ABCDEFGHI"], relationships=card["relationships"] + [E("A", "x", "G"), E("H", "x", "I")])
+bn, be = ri.select(big, ripple.pick_chain(big))
+assert len(bn) <= 6 and {"A", "B", "C"} <= set(bn), bn           # > 6 companies: focused on the chain
+assert all(e["from"] in bn and e["to"] in bn for e in be)
+assert not ri.render_card_graph({"card_id": "x", "entities": [], "relationships": []}, d / "bad.png")   # nothing drawable
+hostile_card = dict(card, headline="<script>alert(1)</script> %s {x} " + "H" * 5000,
+                    entities=[{"name": n, "ticker": "T" * 80} for n in ("A", "@[Evil](urn:li:organization:1) " + "N" * 3000, "C")],
+                    relationships=[E("A", "supplies", "@[Evil](urn:li:organization:1) " + "N" * 3000),
+                                   E("@[Evil](urn:li:organization:1) " + "N" * 3000, "supplies", "C")])
+assert ri.render_card_graph(hostile_card, d / "h.png")                                                   # long/hostile text is just pixels
 print("IMAGE TESTS PASS")
