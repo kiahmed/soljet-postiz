@@ -210,8 +210,9 @@ def _portable_path(p: str) -> Path:
         return path
     s = str(p).replace("\\", "/")
     if "/data/" in s:
-        cand = REPO_ROOT / "data" / s.split("/data/", 1)[1]
-        if cand.exists():
+        base = (REPO_ROOT / "data").resolve()
+        cand = (base / s.split("/data/", 1)[1]).resolve()
+        if cand.exists() and cand.is_relative_to(base):     # a ".." suffix must not leave data/
             return cand
     return path
 
