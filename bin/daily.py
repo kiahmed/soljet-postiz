@@ -202,6 +202,20 @@ def _kind_channel_enabled(tier: Tier, kind: str, label: str) -> bool:
     return str(tier.raw.get(key, "true")).strip().lower() != "false"
 
 
+def _portable_path(p: str) -> Path:
+    """A staged media path as seen from THIS process. Staging on the host stores a host-absolute
+    path; the scheduler container sees the same folder at /app, so remap `.../data/...` onto REPO_ROOT."""
+    path = Path(p)
+    if path.exists():
+        return path
+    s = str(p).replace("\\", "/")
+    if "/data/" in s:
+        cand = REPO_ROOT / "data" / s.split("/data/", 1)[1]
+        if cand.exists():
+            return cand
+    return path
+
+
 def _ripple_replaces(tier: Tier) -> set[str]:
     """Scheduled kinds that post the ripple (mini-graph) format instead —
     RIPPLE_REPLACES="card,graph" in tier.config. Empty/unset = old behaviour
@@ -608,7 +622,7 @@ def run_tier(tier_id: str, *, push: bool, since, regenerate: bool = False,
         source_type = cached.get("source_type", "")
         text = cached["text"]
         parts = cached["parts"]
-        media_paths = [Path(p) for p in cached["media_paths"]]
+        media_paths = [_portable_path(p) for p in cached["media_paths"]]
         staged = True
     else:
         try:
@@ -686,6 +700,16 @@ def run_tier(tier_id: str, *, push: bool, since, regenerate: bool = False,
                 media.append({"id": up["id"], "path": up["path"]})
         except Exception as e:  # noqa: BLE001
             print(f"    [warn] upload failed ({m}): {e}", file=sys.stderr)
+
+    if kind == "ripple" and not media:
+        # A ripple post IS its picture. Never publish it imageless (a staged image whose path the
+        # container could not read once did). Drop the staged copy so the next fire re-composes
+        # (and re-renders) fresh instead of replaying the same broken staging.
+        print(f"[{tier_id}] {source_id} NOT POSTED — ripple image missing/unuploadable; staged copy dropped, "
+              f"will re-compose next fire", file=sys.stderr)
+        content_cache.delete(tkey, source_id)
+        result["status"] = "failed"
+        return result
 
     any_published = any_stuck = any_throttled = False
     # channels this card already got — a retry must not double-post them
