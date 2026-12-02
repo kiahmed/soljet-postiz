@@ -85,7 +85,7 @@ def auto_media(tier: Tier, bundle: PostBundle, recipe_name: str,
     destination's server-rendered og:image (the per-card PNG) over the entity
     graph — the same image the link card would show, downloaded and attached.
 
-    kind="graph" (docs/graph-posters.md) is a STANDALONE post about the entity
+    kind="graph" (docs/robotics.md) is a STANDALONE post about the entity
     dependency map — never the card image, never a fallback branded card. It
     short-circuits the whole ladder: no graph rendered yet -> no image -> the
     caller (bin/daily.py --kind graph) skips the post, same fail-closed
@@ -323,7 +323,7 @@ def _og_card_image(ctx: dict) -> Path | None:
 
 
 def _og_graph_image(tier: Tier, card_id: str, ctx: dict) -> Path | None:
-    """Download the entity-subgraph PNG for this card (docs/graph-posters.md) —
+    """Download the entity-subgraph PNG for this card (docs/robotics.md) —
     the second image attached alongside the card on channels whose
     GRAPH_IMAGE_POLICY is "second_image". None if the graph isn't rendered yet
     (fail closed, same contract as card_images.has_graph — never an error) or

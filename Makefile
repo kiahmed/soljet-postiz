@@ -111,7 +111,7 @@ check:          ## Daily poster's view: worker pollers + each tier's channels
 #   CHANNEL=linkedin|x     one channel only (default: all the tier's channels)
 #   TIER=arboryx.robotics  REQUIRED — the one tier to operate on
 #   KIND=card|graph        'card' (default) or the standalone catalyst-graph
-#                          post (docs/graph-posters.md) — run this on its OWN
+#                          post (docs/robotics.md) — run this on its OWN
 #                          schedule, not mixed into the same fire as KIND=card
 _POSTOPTS = $(if $(OLDEST),--oldest)$(if $(COUNT), --count $(COUNT))$(if $(DELAY), --delay $(DELAY))$(if $(READY), --ready-only)$(if $(WATCH), --watch $(WATCH))$(if $(POLL), --poll $(POLL)) $(if $(CHANNEL),--channel $(CHANNEL)) $(if $(TIER),--tier $(TIER)) $(if $(KIND), --kind $(KIND))
 

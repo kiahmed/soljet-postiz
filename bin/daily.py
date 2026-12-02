@@ -170,7 +170,7 @@ def _bk(tier_id: str, kind: str) -> str:
     independently so posting one doesn't mark the other as done. kind="card"
     (the default, pre-existing behavior) maps to the bare tier id so every
     existing row keeps working unchanged; any other kind gets a distinct
-    suffix. See docs/graph-posters.md."""
+    suffix. See docs/robotics.md."""
     return tier_id if kind == "card" else f"{tier_id}:{kind}"
 
 
@@ -186,7 +186,7 @@ def _requires_ready(tier: Tier, kind: str) -> bool:
 
 
 def _kind_channel_enabled(tier: Tier, kind: str, label: str) -> bool:
-    """Per-kind, per-channel kill switch (docs/graph-posters.md), e.g.
+    """Per-kind, per-channel kill switch (docs/robotics.md), e.g.
     GRAPH_POST_X_ENABLED="false" turns X off for kind="graph" ONLY — that
     channel's card-post schedule is untouched, and no live GCP Cloud
     Scheduler job needs to change to flip this. Card kind is never gated
@@ -202,7 +202,7 @@ def _thread_lead_in(text: str, max_chars: int = 50) -> str:
     split_for_thread()'s continuation_prefix so a thread's 2nd+ part still
     says what it's about if seen out of context (a quote-tweet, a direct
     permalink), instead of reading as an orphaned fragment (the failure mode
-    docs/graph-posters.md warns about — "never post the graph alone"; long
+    docs/robotics.md warns about — "never post the graph alone"; long
     graph posts already threading via split_for_thread was the path that
     warning didn't anticipate). Works from `text` alone (not the PostBundle),
     so it applies whether the content came fresh or from the staged cache,
@@ -240,7 +240,7 @@ def pick_unposted(tier: Tier, since, *, oldest: bool = False,
     used while per-card images are still being generated oldest-first, so the
     posts stay in step with what already has an image.
 
-    kind ("card" | "graph", see docs/graph-posters.md) tracks its own posted/
+    kind ("card" | "graph", see docs/robotics.md) tracks its own posted/
     pending set via _bk() — a card already posted as a card post is still
     eligible for a graph post, and vice versa."""
     from _common import build_source  # local import keeps module load cheap
@@ -301,7 +301,7 @@ def pick_unposted(tier: Tier, since, *, oldest: bool = False,
         return None
     if not items:
         return None
-    # OLDEST_INTERLEAVE_EVERY (docs/social-posting-strategy.md Part 2 §5): the
+    # OLDEST_INTERLEAVE_EVERY (docs/robotics.md Part 2 §5): the
     # daily run always drains oldest-first (run-daily.sh hardcodes OLDEST=1),
     # which is correct for completeness but means "Back in <when>:" opens
     # nearly every post while a large backlog drains — the feed reads as
@@ -460,7 +460,7 @@ def run_tier(tier_id: str, *, push: bool, since, regenerate: bool = False,
              exclude: set[str] | None = None, kind: str = "card") -> dict:
     """Process ONE item for a tier. Returns a small summary dict. Never raises.
 
-    kind ("card" | "graph", docs/graph-posters.md): "graph" composes and posts
+    kind ("card" | "graph", docs/robotics.md): "graph" composes and posts
     the standalone entity-dependency-map post (recipe_graph + the graph PNG)
     instead of the usual card post — tracked independently in posted_log/
     content_cache via _bk() so the two never step on each other. Meant to run
@@ -617,7 +617,7 @@ def run_tier(tier_id: str, *, push: bool, since, regenerate: bool = False,
     entities_cache = None  # memoized entity list for per-channel @handles
     for iid in iids:
         label = channel_label(tier, iid)
-        # Per-channel imagery policy (design-per-channel-imagery.md). Absent →
+        # Per-channel imagery policy (robotics.md). Absent →
         # legacy: use whatever the single-decision ladder already produced.
         ch_media, attach_cache = channel_media(
             client, tier, label, source_type=source_type, source_id=source_id,
@@ -769,7 +769,7 @@ def main() -> int:
     p.add_argument("--kind", choices=["card", "graph"], default="card",
                    help="'card' (default): the usual catalyst-card post. "
                         "'graph': the standalone entity-dependency-map post "
-                        "(docs/graph-posters.md) — a separate post, own image, "
+                        "(docs/robotics.md) — a separate post, own image, "
                         "own posted-log/content-cache tracking. Run this as a "
                         "SECOND cron entry on its own schedule, never mixed "
                         "into the same invocation as --kind card.")

@@ -317,7 +317,7 @@ def _relevant_hashtags(sector: str, entities: list[dict] | None, n: int = HASHTA
 def _card_hashtags(card: dict, sector: str, entities: list[dict] | None,
                    n: int = HASHTAG_TARGET) -> list[str]:
     """Prefer catalyst-knowledge-graph's own per-catalyst `hashtags` field
-    (its src/hashtags.py, docs/graph-posters.md "Per-card hashtags") over our
+    (its src/hashtags.py, docs/robotics.md "Per-card hashtags") over our
     own entity+sector derivation — it knows the card's topic (top
     relationship type) and theme keywords from the headline/finding, neither
     of which is available here. Priority-ordered [≤2 entity, 1 topic,
@@ -462,7 +462,7 @@ def compose_catalyst(tier: Tier, catalyst: dict, related: list[dict], *, max_cha
     _TEMPORAL_PREFIX_ROOM = 25
 
     # "Why it matters" — one verbatim sentence from the strongest relationship's
-    # own `mechanism` field (docs/social-posting-strategy.md Part 2 §1: the
+    # own `mechanism` field (docs/robotics.md Part 2 §1: the
     # headline alone carries no reasoning; this is the field already sitting
     # unused in the payload). Off by a config flag for a clean rollback if it
     # ever reads oddly at scale — default ON, matches "the data already
@@ -486,7 +486,7 @@ _SENTIMENT_WORD = {"+": "tailwind", "-": "headwind", "?": "signal to watch"}
 
 def compose_graph(tier: Tier, catalyst: dict, related: list[dict], *, max_chars: int = 500) -> str:
     """Standalone catalyst-GRAPH post — the entity dependency map, as its own
-    post on its own schedule (docs/graph-posters.md), not a second image
+    post on its own schedule (docs/robotics.md), not a second image
     bundled into compose_catalyst's post.
 
     DETERMINISTIC, no LLM — same reasoning as compose_catalyst: an LLM asked
@@ -612,8 +612,8 @@ def compose_graph_insight(tier: Tier, insight: dict, *, sector: str = "",
 
 
 # ---------- Weekly sector digest (graph_insights[]) ----------
-# docs/social-posting-strategy.md Part 2 §3, grown from "one insight" to "the
-# week's takeaways". Every headline is quoted VERBATIM (graph-posters.md rule:
+# docs/robotics.md Part 2 §3, grown from "one insight" to "the
+# week's takeaways". Every headline is quoted VERBATIM (robotics.md rule:
 # never re-derive a claim from the counts); this only chooses, orders and
 # frames them.
 
@@ -753,7 +753,7 @@ _CKG_TAG = re.compile(r"#[A-Za-z0-9_]{2,30}")
 
 
 def recap_cards_for(picked: list[dict], recap: dict | None, limit: int = 1) -> list[dict]:
-    """Recap cards matching the picked rows, in row order (graph-posters.md): a
+    """Recap cards matching the picked rows, in row order (robotics.md): a
     hub row -> its entity's "mix" card; a trend row -> the "concentration" card
     for its rel_type. Rows without a card are skipped — never attach a chart
     whose subject the post doesn't name. Ids that aren't plain tokens are

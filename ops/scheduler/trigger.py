@@ -13,7 +13,7 @@ Endpoints:
   GET  /healthz            -> 200 "ok"
   POST /run                -> 202; body {"channel","count"?,"delay"?,"tier"?,"kind"?}
                               kind: "card" (default) | "graph" — see
-                              docs/graph-posters.md. Must match a row in
+                              docs/robotics.md. Must match a row in
                               channels.conf for (channel, kind); channel alone
                               is not enough once a channel has both kinds.
                               header  Authorization: Bearer $SCHEDULER_TRIGGER_TOKEN
@@ -39,7 +39,7 @@ LOG = os.path.join(REPO, "data", "daily.log")
 def _load_channels():
     """{(channel, kind): (count, delay, tier)} from channels.conf — the
     whitelist. Keyed on (channel, kind), not channel alone, since a channel
-    can now have both a card row and a graph row (docs/graph-posters.md)."""
+    can now have both a card row and a graph row (docs/robotics.md)."""
     conf = os.path.join(HERE, "channels.conf")
     out = {}
     with open(conf) as fh:

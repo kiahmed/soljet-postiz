@@ -9,7 +9,7 @@
 Text = CKG's verdict + the card's insight_headline (verbatim) + the card's own
 hashtags + the company's @handle/LinkedIn mention (same path as card posts); one
 chart image; link = Graph Explorer for that company, last 30 days. Records the
-company in the 21-day digest cooldown. Spec: docs/graph-posters.md "Weekly recap".
+company in the 21-day digest cooldown. Spec: docs/robotics.md "Weekly recap".
 """
 from __future__ import annotations
 

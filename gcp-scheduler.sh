@@ -49,7 +49,7 @@ gc() {  # echo-or-exec gcloud
 
 # kind="card" keeps the pre-existing bare name so already-deployed jobs are
 # never silently renamed/orphaned by this change; only a non-card kind (e.g.
-# "graph", docs/graph-posters.md) gets a distinct suffix.
+# "graph", docs/robotics.md) gets a distinct suffix.
 job_name() { [ "${2:-card}" = "card" ] && echo "postiz-daily-$1" || echo "postiz-daily-$1-$2"; }
 
 job_exists() {

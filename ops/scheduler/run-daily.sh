@@ -17,7 +17,7 @@
 #                                       `make post` has no "all tiers" mode)
 #   DAILY_POST_KIND    card | graph    (default card — the usual catalyst-card
 #                                       post; graph = standalone catalyst-graph
-#                                       post, docs/graph-posters.md)
+#                                       post, docs/robotics.md)
 #
 # Cost note: X bills ~$0.20 per post, so COUNT is a money dial.
 # Set SCHEDULER_DRY_RUN=1 to print the resolved `make post` line and exit

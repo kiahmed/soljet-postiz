@@ -145,7 +145,7 @@ def recipe_single(tier: Tier, source_id: str) -> PostBundle:
     raise KeyError(f"source-id '{source_id}' not found in tier '{tier.id}'")
 
 
-# ---------- Catalyst graph — standalone post, own schedule (docs/graph-posters.md) ----------
+# ---------- Catalyst graph — standalone post, own schedule (docs/robotics.md) ----------
 
 # Richer than the 280-char card-post budget — the dependency-map narrative
 # needs room for several entities; split_for_thread turns any overflow into

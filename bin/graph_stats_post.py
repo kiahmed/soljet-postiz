@@ -2,7 +2,7 @@
 """Weekly "what moved in the sector" digest — recipe_graph_stats(): the week's
 strongest graph_insights[] (up to 2 hub entities + 1 sector-wide trend),
 headlines quoted verbatim, topical hashtags, link to the sector site
-(docs/social-posting-strategy.md Part 2 §3).
+(docs/robotics.md Part 2 §3).
 
 Runs as the scheduler's `insights` kind (ops/scheduler/channels.conf ->
 run-daily.sh -> `make insights-post`), one row per channel, weekly. Kept out

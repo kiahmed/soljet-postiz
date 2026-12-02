@@ -37,7 +37,7 @@ def _gcs_config(tier, kind: str = "cards") -> tuple[str, str] | None:
 
     kind="graphs" reads RENDER_GCS_GRAPH_PREFIX instead — the entity-subgraph
     PNG rendered alongside each card (same bucket, sibling prefix; see
-    docs/graph-posters.md). Same bucket requirement as cards: no bucket set →
+    docs/robotics.md). Same bucket requirement as cards: no bucket set →
     no pipeline at all, regardless of kind."""
     raw = getattr(tier, "raw", {}) or {}
     bucket = str(raw.get("RENDER_GCS_BUCKET", "") or "").strip()
@@ -165,7 +165,7 @@ def has_render(tier, card_id: str) -> bool:
 def has_graph(tier, card_id: str) -> bool:
     """True if this card's entity-subgraph PNG exists in gs://<bucket>/graphs/.
     GCS-only (no local dev-dir fallback — graphs are only ever produced in
-    production, per docs/graph-posters.md). False for tiers with no render
+    production, per docs/robotics.md). False for tiers with no render
     bucket configured, and false (not true!) if GCS is unreachable — a missing
     graph is "not ready", never an error, so callers must fail closed exactly
     like has_render()."""

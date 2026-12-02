@@ -1,6 +1,6 @@
 """Per-channel dispatch helpers shared by bin/daily.py and bin/post.py.
 
-Implements the per-channel imagery policy from docs/design-per-channel-imagery.md:
+Implements the per-channel imagery policy from docs/robotics.md:
 each channel a post fans out to can attach a different `image[]` (or none),
 while the composed text is identical. Content is composed once; only media
 differs per Postiz call.
@@ -58,7 +58,7 @@ def attach_media(client, tier, source_type: str, source_id: str,
     paths); the caller deletes the local paths after a successful post. ([], [])
     if nothing resolves (caller degrades to link_card). Never raises.
 
-    kind="graph" (docs/graph-posters.md) routes to the standalone catalyst-graph
+    kind="graph" (docs/robotics.md) routes to the standalone catalyst-graph
     image instead of the card — see imagery.auto_media."""
     ctx: dict = {}
     dl = deep_link_from_text(text)
@@ -95,7 +95,7 @@ def channel_media(client, tier, label: str, *, source_type: str, source_id: str,
     Returns (media_list, attach_cache). attach_cache (a dict {media, paths})
     memoizes the upload across channels — pass it back in. Shared across
     channels because the resolved image never depends on WHICH channel is
-    asking, only on `kind` (card vs. graph — docs/graph-posters.md), and a run
+    asking, only on `kind` (card vs. graph — docs/robotics.md), and a run
     only ever processes one kind at a time.
     `cleanup_attach(attach_cache)` deletes the downloaded local files after a
     successful post.
