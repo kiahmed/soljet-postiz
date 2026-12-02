@@ -100,7 +100,8 @@ def auto_media(tier: Tier, bundle: PostBundle, recipe_name: str,
         try:
             img = _ripple_chain_image(tier, ctx)
         except Exception as e:  # noqa: BLE001 — a failed drawing must not abort the run
-            print(f"    [warn] ripple image render failed: {e}", file=sys.stderr)
+            print(f"    [warn] ripple image render CRASHED (systemic?): {e}", file=sys.stderr)
+            ctx["_render_error"] = str(e)      # daily.py: a crash is a system fault, not a bad card
             img = None
         return [img] if img else []
     if kind in ("graph", "ripple"):

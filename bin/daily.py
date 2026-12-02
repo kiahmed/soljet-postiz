@@ -318,6 +318,7 @@ def pick_unposted(tier: Tier, since, *, oldest: bool = False,
             ok_ = _bk(tier.id, k)
             if ok_ != tkey:
                 posted |= set(posted_log.published_channels(ok_)) | pending_ids_for(ok_)
+        posted |= set(posted_log.failed_channels(_bk(tier.id, "ripple")))      # NO_IMAGE parks
         cooled = _ripple_cooled(tkey, tier)
     # A card tier must never surface an item without the image its kind needs:
     # an `attach` channel would publish it imageless. Not optional for
@@ -625,10 +626,19 @@ def run_tier(tier_id: str, *, push: bool, since, regenerate: bool = False,
         if kind == "ripple" and not media_paths:
             # A ripple post IS its picture: no image -> skip this catalyst (and, on a real run,
             # park it in the failure log so the slot does not pick the same card every fire).
-            print(f"[{tier_id}] {source_id} SKIPPED — ripple image could not be produced", file=sys.stderr)
-            if push:
-                for i in iids:
-                    posted_log.mark_failed(tkey, source_id, channel_label(tier, i), "NO_IMAGE: ripple image could not be produced")
+            if bundle.context.get("_render_error"):
+                # The renderer CRASHED (missing PIL/fonts, a bug): a system fault, not a bad card —
+                # don't burn the catalyst into the failure log; skip loudly and let the next fire retry.
+                print(f"[{tier_id}] {source_id} SKIPPED — ripple renderer crashed: "
+                      f"{bundle.context['_render_error']} (not parked; fix the renderer)", file=sys.stderr)
+            else:
+                # The card is simply undrawable: park it under the RIPPLE key (not the slot's), so a
+                # rollback to the old format never inherits it; the ripple picker skips these.
+                print(f"[{tier_id}] {source_id} SKIPPED — ripple image could not be produced", file=sys.stderr)
+                if push:
+                    for i in iids:
+                        posted_log.mark_failed(_bk(tier.id, "ripple"), source_id, channel_label(tier, i),
+                                               "NO_IMAGE: ripple image could not be produced")
             result["status"] = "failed"
             return result
         content_cache.save(tkey, source_id, source_type=source_type, text=text,
