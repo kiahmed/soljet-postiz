@@ -145,8 +145,8 @@ company handle tags for the 2nd/3rd-order company, per-format UTM, kind-mix weig
 ### G. Process and docs layout (standing)
 - After `ci-sec-bld-postiz` passes work done in a session, re-review CKG's `docs/ticket-log.md` and
   `docs/soljet_postiz_posters_updates.md` and mark done vs pending (consumer-status lines). Last pass:
-  2026-12-02 — notice entries 10-19, 10-26, 10-26b, 10-27, 10-27c DONE; 10-27b (`in_story`) and 12-01
-  (order/via) PENDING; tickets "event-level dedup" and "mini graph per catalyst" OPEN.
+  2026-12-02 (after commits 36e893a X pause, 5718348 docs, 9c7aa2b ripple kind, d1536f0 tests) — notice entries 10-19, 10-26, 10-26b, 10-27, 10-27c DONE; 10-27b (`in_story`) PENDING; 12-01
+  (order/via) PARTLY DONE (poster side built, CKG labels pending); tickets "event-level dedup" and "mini graph per catalyst" OPEN.
 - Docs here are one file per product: `robotics.md` (merged: graph posters, strategy, imagery policy,
   engagement watcher, growth notes), `reflex_integration.md`, `matrix_integration.md`,
   `simmer_integration.md`, plus `platform.md` (merged: how soljet-postiz itself works — operating manual,
