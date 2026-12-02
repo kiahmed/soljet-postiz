@@ -26,7 +26,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-RENDER_VERSION = "3"      # bump when the drawing changes: it is part of the imagery cache key
+RENDER_VERSION = "4"      # bump when the drawing changes: it is part of the imagery cache key
 MAX_EDGES = 200           # CKG cards carry a handful; bound the drawing work regardless
 MAX_NODES = 6             # cards with more companies are focused (the chain + strongest neighbours)
 
@@ -38,7 +38,8 @@ EVIDENCE = {"direct": "#1C1917", "web_grounded": "#10B981", "inferred": "#D97706
 HEAT_W = {"direct": 1.0, "web_grounded": 0.85, "inferred": 0.6, "speculative": 0.3}
 NO_HEAT = {"competes_with", "benchmarks_against"}
 SYMMETRIC = {"partners_with", "competes_with", "benchmarks_against"}
-COOL, WARM = (173, 207, 225), (255, 102, 71)
+# Poster-only: a brighter, more saturated cool end than the site's (173,207,225) so pale circles read well in a feed.
+COOL, WARM = (120, 190, 240), (255, 102, 71)
 
 
 # ------------------------------------------------------------------ helpers
@@ -313,7 +314,7 @@ def render_card_graph(card: dict, out: Path, *, chain: dict | None = None,
     for n in names:
         x, y = pos[n]
         r = size[n] / 2
-        fade = 0.6 if (story is not None and not no_story and n not in story) else 1.0
+        fade = 0.75 if (story is not None and not no_story and n not in story) else 1.0
         d.ellipse([x - r, y - r, x + r, y + r], fill=_mix(_heat_rgb(heat.get(n, 0.0)), bg, fade),
                   outline=_mix(_rgb(BORDER), bg, fade), width=max(2, int(1.5 * SCALE * U)))
         tk = (ents.get(n) or {}).get("ticker")
