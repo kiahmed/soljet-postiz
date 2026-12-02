@@ -334,12 +334,12 @@ def ripple_image_source(tier: Tier) -> str:
 def _ripple_chain_image(ctx: dict) -> Path | None:
     """Draw the ripple chain (src/lib/ripple_image.py); None if the card has no drawable chain."""
     from . import ripple
-    from .ripple_image import render_chain
+    from .ripple_image import RENDER_VERSION, render_chain
     card = ctx.get("card")
     chain = ripple.pick_chain(card) if isinstance(card, dict) else None
     if not chain:
         return None
-    key = _hash(json.dumps([chain["nodes"], [(e.get("rel"), e.get("from"), e.get("evidence_type")) for e in chain["edges"]],
+    key = _hash(json.dumps([RENDER_VERSION, chain["nodes"], [(e.get("rel"), e.get("from"), e.get("evidence_type")) for e in chain["edges"]],
                             len(card.get("entities") or [])], sort_keys=True))
     out = CACHE_DIR / f"ripple_{key}.png"
     if out.exists() and out.stat().st_size > 5000:

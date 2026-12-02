@@ -15,6 +15,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+RENDER_VERSION = "1"   # bump when the drawing changes: it is part of the imagery cache key
 W, H = 2400, 1260
 BG, INK, MUTED, LINE = "#F4F1EC", "#1B1A17", "#7A756B", "#D9D4C9"
 ACCENT = "#0E7490"                       # focus company
