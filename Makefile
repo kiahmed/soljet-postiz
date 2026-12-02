@@ -110,18 +110,18 @@ check:          ## Daily poster's view: worker pollers + each tier's channels
 #   OLDEST=1               oldest unposted entry instead of newest
 #   CHANNEL=linkedin|x     one channel only (default: all the tier's channels)
 #   TIER=arboryx.robotics  REQUIRED — the one tier to operate on
-#   KIND=card|graph        'card' (default) or the standalone catalyst-graph
+#   KIND=card|graph|ripple 'card' (default) or the standalone catalyst-graph
 #                          post (docs/robotics.md) — run this on its OWN
 #                          schedule, not mixed into the same fire as KIND=card
 _POSTOPTS = $(if $(OLDEST),--oldest)$(if $(COUNT), --count $(COUNT))$(if $(DELAY), --delay $(DELAY))$(if $(READY), --ready-only)$(if $(WATCH), --watch $(WATCH))$(if $(POLL), --poll $(POLL)) $(if $(CHANNEL),--channel $(CHANNEL)) $(if $(TIER),--tier $(TIER)) $(if $(KIND), --kind $(KIND))
 
-post-preview:   ## Compose posts, DO NOT publish — TIER= required [OLDEST=1] [CHANNEL=] [KIND=card|graph]
+post-preview:   ## Compose posts, DO NOT publish — TIER= required [OLDEST=1] [CHANNEL=] [KIND=card|graph|ripple]
 	$(PYTHON) bin/daily.py $(_POSTOPTS)
 
-regenerate:     ## Re-compose + re-stage (discard staged), no publish — TIER= required [OLDEST=1] [CHANNEL=] [KIND=card|graph]
+regenerate:     ## Re-compose + re-stage (discard staged), no publish — TIER= required [OLDEST=1] [CHANNEL=] [KIND=card|graph|ripple]
 	$(PYTHON) bin/daily.py --regenerate $(_POSTOPTS)
 
-post:           ## Publish posts — TIER= required [COUNT=n] [DELAY=secs] [WATCH=2h] [OLDEST=1] [READY=1] [CHANNEL=] [KIND=card|graph]
+post:           ## Publish posts — TIER= required [COUNT=n] [DELAY=secs] [WATCH=2h] [OLDEST=1] [READY=1] [CHANNEL=] [KIND=card|graph|ripple]
 	$(PYTHON) bin/daily.py --push $(_POSTOPTS)
 
 insights-post:  ## Weekly sector-insights digest (kind=insights) — TIER= required [CHANNEL=]

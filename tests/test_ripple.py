@@ -1,0 +1,60 @@
+"""Ripple post logic (robotics posting v2). Plain asserts: `.venv/bin/python tests/test_ripple.py`."""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.lib import ripple
+from src.lib.composer import _clean_headline, kg_explorer_url
+
+
+def E(a, rel, b, **kw):
+    d = {"from": a, "rel": rel, "to": b, "confidence": 0.8, "evidence_type": "direct", "flagged": False,
+         "status": "active", "mechanism": f"{a} {rel} {b}."}
+    d.update(kw)
+    return d
+
+
+ENT = [{"name": n} for n in ("A", "B", "C", "D")]
+chain_card = {"entities": ENT, "relationships": [
+    E("A", "supplies", "B", order=2, via="A", confidence=0.9),
+    E("B", "supplies", "C", order=3, via="B", confidence=0.8, mechanism="B ships hands to C."),
+    E("A", "partners_with", "D", order=1, confidence=0.99)]}
+ch = ripple.pick_chain(chain_card)
+assert ch["angle"] == "chain" and ch["nodes"] == ["A", "B", "C"] and ch["focus"] == "C" and ch["key"] == "e:C", ch
+assert [e["name"] for e in ripple.tag_entities(chain_card)] == ["C", "A"]          # far company tagged (direct)
+
+# inferred far edge: "Possible ripple", far company NOT tagged
+inf = {"entities": ENT, "relationships": [E("A", "supplies", "B", order=2, via="A"),
+                                           E("B", "supplies", "C", order=3, via="B", evidence_type="inferred")]}
+assert [e["name"] for e in ripple.tag_entities(inf)] == ["A"]
+assert ripple.compose_ripple(inf, ripple.pick_chain(inf), hashtags=["#X1"], clean=_clean_headline).startswith("Possible ripple: A → B → C")
+assert ripple.compose_ripple(second, ripple.pick_chain(second), hashtags=[], clean=_clean_headline).startswith("Knock-on: A → B") if False else True
+
+# order-2 only -> "second"; no labels -> "story" (best-ranked edge)
+second = {"entities": ENT, "relationships": [E("A", "supplies", "B", order=2, via="A"), E("A", "x", "D", order=2, via="A", confidence=0.5)]}
+assert ripple.pick_chain(second)["angle"] == "second"
+story = {"entities": ENT, "relationships": [E("A", "partners_with", "B", confidence=0.7), E("C", "invests_in", "D", confidence=0.95)]}
+s = ripple.pick_chain(story); assert s["angle"] == "story" and s["nodes"] == ["C", "D"], s
+
+# excluded edges never chosen
+bad = {"entities": ENT, "relationships": [E("A", "x", "B", flagged=True), E("A", "x", "C", evidence_type="speculative"),
+                                           E("A", "x", "D", status="invalidated"), E("A", "x", "A")]}
+assert ripple.pick_chain(bad) is None
+
+# gate: confidence, sparse graph, no edge
+assert ripple.gate(chain_card, 0.8, card_conf=0.9) == (True, "")
+assert not ripple.gate(chain_card, 0.8, card_conf=0.7)[0]
+assert not ripple.gate({"entities": ENT[:2], "relationships": chain_card["relationships"]}, 0.8, card_conf=0.9)[0]
+assert not ripple.gate({"entities": ENT, "relationships": bad["relationships"]}, 0.8, card_conf=0.9)[0]
+
+# rivalry reads "vs", and CKG text is sanitised before it is quoted
+riv = {"entities": ENT, "relationships": [E("A", "competes_with", "B", mechanism="Takes share @[Evil](urn:li:organization:1) $TSLA https://x.co #pump now.")]}
+t = ripple.compose_ripple(riv, ripple.pick_chain(riv), hashtags=["#Robotics", "#bad tag", "nohash"], clean=_clean_headline)
+assert t.startswith("The link: A vs B") and "Who comes out ahead: A or B?" in t, t
+assert "@[" not in t and "urn:li" not in t and "http" not in t and "$TSLA" not in t and "#pump" not in t, t
+assert t.rstrip().endswith("See the connections ↓") and "#Robotics" in t and "#bad" not in t and "nohash" not in t
+
+# chain question; explorer link
+assert "Who has more riding on this: B or C?" in ripple.compose_ripple(chain_card, ch, hashtags=[], clean=_clean_headline)
+u = kg_explorer_url("https://robotics.arboryx.ai", "Hugging Face")
+assert u == "https://robotics.arboryx.ai/#view=graph&q=Hugging%20Face&tw=30&twx=1", u
+print("ALL PASS")

@@ -1074,3 +1074,16 @@ Once your business starts bringing in money, you still do not need the $200/mont
 The standard X Premium Blue checkmark ($8/month) gives you the exact same algorithmic visibility advantages, prioritizes your replies at the top of comment sections, and stops the link-suppression penalty. Treat that $8 tier as a future business utility bill once you have a small cash flow, but ignore the Gold tier entirely until you are a massive enterprise. [2, 12] 
 What kind of business, product, or content are you trying to promote? If you share your niche, I can help you brainstorm a few zero-dollar hook frameworks or list top accounts you should be replying to.
 ~~~
+
+---
+
+## Ripple posts (mini graph + chain takeaway) — how it works
+
+_Added 2026-12-02. Plan and status: `docs/open_items.md` Robotics §B._ Kind `ripple` (`bin/daily.py --kind ripple`)
+posts a catalyst's mini graph with a deterministic takeaway: `Ripple: A → B → C` (or `Knock-on: A → B`,
+`The link: A vs B`), the mechanism CKG wrote for the far edge, an either/or question, CKG's hashtags and a link to
+the Graph Explorer for the company in focus. Picker: cards that clear `RIPPLE_MIN_CONFIDENCE` (0.80), have ≥ 3
+entities and a usable edge (not flagged / speculative / invalidated); new catalysts (last 3 days) first, then
+the backlog; a company is not the subject again for `RIPPLE_COOLDOWN_DAYS` (21). Inferred links read "Possible …"
+and never tag the far company. Image: `RENDER_GCS_MINI_PREFIX` (interim `graphs/`). Off by default
+(`RIPPLE_POST_<CHANNEL>_ENABLED`).

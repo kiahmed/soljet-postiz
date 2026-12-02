@@ -66,6 +66,19 @@ N days before it was confirmed") — needs CKG's lifecycle detector, which is of
 (`<site>/#view=graph&q=<company>&tw=30&twx=1`, built in `kg_explorer_url`). UTM-tag the format
 (ripple / card / layer / recap) so GA shows which formats bring clicks; review after 2 weeks.
 
+**Build status (2026-12-02): poster side BUILT, OFF.** New post kind `ripple`
+(`src/lib/ripple.py`, `recipe_ripple`, `bin/daily.py --kind ripple`, scheduler plumbing, `tests/test_ripple.py`):
+chain picker (order-3 chain → order-2 → best edge for unlabelled cards), gate (card confidence ≥ 0.80,
+≥ 3 entities, a usable edge), 21-day per-company cooldown (new catalysts first, then backlog by score),
+deterministic text (CKG's mechanism, CKG hashtags, either/or question), company @mentions only for reported/cited
+edges, link to the company's Graph Explorer view. Switches: `RIPPLE_POST_LINKEDIN_ENABLED` / `_X_ENABLED` are
+**"false"** in the robotics `tier.config`, and the schedule row is commented out in `channels.conf`.
+Interim image = the existing `graphs/` poster (`RENDER_GCS_MINI_PREFIX="graphs"`) until CKG ships `minis/`.
+To go live: set `RIPPLE_POST_LINKEDIN_ENABLED="true"`, uncomment the `ripple` row, `make scheduler-restart`.
+Preview: `make post-preview TIER=arboryx.robotics CHANNEL=linkedin KIND=ripple` (after enabling the switch).
+Not built yet: LLM polish of the hook (deterministic text only — decision D.3), the layer/chokepoint format,
+format-mix weights (cards ~1 in 5 is today the existing card schedule, unchanged), a "date tag" for backlog cards.
+
 ### C. Why "missing links" mattered, in plain words
 (Filed with CKG as R1 in the ticket above.)
 - CKG now labels each edge: order 1 = the story, order 2 = a company hit by it, order 3 = a company

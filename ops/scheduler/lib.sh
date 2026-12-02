@@ -38,8 +38,8 @@ sched_rows() {
     case "$count" in ''|*[!0-9]*) echo "ERROR: channels.conf: count '$count' for '$channel' is not a number" >&2; return 1;; esac
     case "$delay" in ''|*[!0-9smhd]*) echo "ERROR: channels.conf: delay '$delay' for '$channel' is not a duration (90, 60m, 2h)" >&2; return 1;; esac
     [ -z "$tier" ] && { echo "ERROR: channels.conf: missing tier for '$channel'" >&2; return 1; }
-    case "$kind" in ''|card) kind=card ;; graph|insights) : ;;
-      *) echo "ERROR: channels.conf: kind '$kind' for '$channel' must be card, graph or insights" >&2; return 1 ;; esac
+    case "$kind" in ''|card) kind=card ;; graph|insights|ripple) : ;;
+      *) echo "ERROR: channels.conf: kind '$kind' for '$channel' must be card, graph, insights or ripple" >&2; return 1 ;; esac
     if [ "$(echo "$cron" | wc -w)" -ne 5 ]; then
       echo "ERROR: channels.conf: cron '$cron' for '$channel' must be 5 fields (min hour dom mon dow)" >&2; return 1
     fi

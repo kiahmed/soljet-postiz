@@ -15,7 +15,7 @@
 #   DAILY_POST_DELAY   between cards   (default 90; accepts 90 / 60m / 2h)
 #   DAILY_POST_TIER    tier to post    (default arboryx.robotics; REQUIRED —
 #                                       `make post` has no "all tiers" mode)
-#   DAILY_POST_KIND    card | graph    (default card — the usual catalyst-card
+#   DAILY_POST_KIND    card | graph | ripple    (default card — the usual catalyst-card
 #                                       post; graph = standalone catalyst-graph
 #                                       post, docs/robotics.md)
 #
@@ -66,7 +66,7 @@ fi
 [ -n "$TIER" ] || { echo "[error] no tier resolved — pass one as arg 4 or set DAILY_POST_TIER"; exit 2; }
 
 KIND="${ARG_KIND:-${DAILY_POST_KIND:-$(envget DAILY_POST_KIND)}}"; KIND="${KIND:-card}"
-case "$KIND" in card|graph|insights) : ;; *) echo "[warn] KIND='$KIND' not card|graph|insights — using card"; KIND=card;; esac
+case "$KIND" in card|graph|insights|ripple) : ;; *) echo "[warn] KIND='$KIND' not card|graph|insights|ripple — using card"; KIND=card;; esac
 
 case "$COUNT" in ''|*[!0-9]*) echo "[warn] COUNT='$COUNT' not a number — using 1"; COUNT=1;; esac
 case "$DELAY" in ''|*[!0-9smhd]*) echo "[warn] DELAY='$DELAY' not a duration — using 90"; DELAY=90;; esac

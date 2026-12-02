@@ -11,10 +11,25 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import posted_log
-from .composer import (_append_hashtags, _llm_rewrite, _read_context, compose_catalyst,
-                       compose_finding, compose_graph, compose_graph_digest,
-                       compose_graph_insight, compose_graph_stats, digest_entities, insight_key, pick_digest,
-                       recap_cards_for, recap_lead_card)
+from .composer import (_append_hashtags,
+                       card_confidence,
+                       _card_hashtags,
+                       _clean_headline,
+                       compose_catalyst,
+                       compose_finding,
+                       compose_graph,
+                       compose_graph_digest,
+                       compose_graph_insight,
+                       compose_graph_stats,
+                       digest_entities,
+                       insight_key,
+                       kg_explorer_url,
+                       _llm_rewrite,
+                       pick_digest,
+                       primary_entities,
+                       _read_context,
+                       recap_cards_for,
+                       recap_lead_card)
 from .config_loader import Tier
 from .funnel import append_link_to_text, deep_link_for
 from .sources.factory import build_source, first_firestore
@@ -189,6 +204,45 @@ def recipe_graph(tier: Tier, source_id: str) -> PostBundle:
         )
     raise KeyError(f"source-id '{source_id}' not found in tier '{tier.id}' "
                    f"(no cards_json/firestore_cards source configured)")
+
+
+def recipe_ripple(tier: Tier, source_id: str) -> PostBundle:
+    """One ripple post (robotics v2): the catalyst's mini graph + the chain
+    "A → B → C" and its mechanism, CKG's hashtags, and a link to the Graph
+    Explorer for the company in focus. Raises KeyError when the card fails the
+    gate (the caller skips it — same "nothing to post" contract as the others)."""
+    from . import ripple
+    for ds in tier.sources:
+        if ds.type not in ("cards_json", "firestore_cards"):
+            continue
+        try:
+            item = build_source(ds, tier).get(source_id)
+        except (KeyError, ValueError):
+            continue
+        ok, why = ripple.gate(item, ripple_min_conf(tier), card_conf=card_confidence(item))
+        if not ok:
+            raise KeyError(f"ripple gate: {source_id}: {why}")
+        chain = ripple.pick_chain(item)
+        sector = tier.raw.get("SECTORS", "").split(",")[0].strip() or item.get("sector") or ""
+        tags = _card_hashtags(item, sector, primary_entities(item))
+        base = f"https://{tier.raw.get('PUBLISH_SUBDOMAIN', '').strip()}" if tier.raw.get("PUBLISH_SUBDOMAIN") else ""
+        link = kg_explorer_url(base, chain["focus"], days=30)
+        text = append_link_to_text(ripple.compose_ripple(item, chain, hashtags=tags, clean=_clean_headline), link)
+        return PostBundle(
+            text=text, source_type="ripple", source_id=source_id,
+            context={"title": (item.get("headline") or "")[:120], "card": item,
+                     "angle": chain["angle"], "focus": chain["focus"], "key": chain["key"],
+                     "deep_link": link},
+        )
+    raise KeyError(f"source-id '{source_id}' not found in tier '{tier.id}' "
+                   f"(no cards_json/firestore_cards source configured)")
+
+
+def ripple_min_conf(tier: Tier) -> float:
+    try:
+        return float(str(tier.raw.get("RIPPLE_MIN_CONFIDENCE", "0.80")))
+    except ValueError:
+        return 0.80
 
 
 RECAP_IMAGES_MAX = 2

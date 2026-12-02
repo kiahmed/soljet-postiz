@@ -33,10 +33,10 @@ import re
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from _common import REPO_ROOT, integration_ids_for, load_dotenv, parse_since
+from _common import REPO_ROOT, build_source, integration_ids_for, load_dotenv, parse_since
 from src.lib import card_images, content_cache
 from src.lib.channel_dispatch import (
     channel_label, channel_media, channel_parts, cleanup_attach, deep_link_from_text)
@@ -46,7 +46,8 @@ from src.lib import posted_log
 from src.lib.posted_log import mark_posted, pending_ids_for, posted_ids_for
 from src.lib.postiz_client import PostizClient
 from src.lib.composer import card_confidence
-from src.lib.recipes import PostBundle, recipe_graph, recipe_single
+from src.lib import ripple
+from src.lib.recipes import PostBundle, recipe_graph, recipe_ripple, recipe_single, ripple_min_conf
 from src.lib.thread import length_fn_for_channel, max_chars_for_channel, split_for_thread
 
 # Postgres/Temporal live in docker on the same host as this script.
@@ -177,12 +178,14 @@ def _bk(tier_id: str, kind: str) -> str:
 def _ready(tier: Tier, source_id: str, kind: str) -> bool:
     """Does this item have the image its kind needs? card -> rendered card
     PNG; graph -> rendered entity-subgraph PNG. Fails closed either way."""
+    if kind == "ripple":
+        return card_images.has_mini(tier, source_id)
     return card_images.has_graph(tier, source_id) if kind == "graph" \
         else card_images.has_render(tier, source_id)
 
 
 def _requires_ready(tier: Tier, kind: str) -> bool:
-    return True if kind == "graph" else card_images.requires_render(tier)
+    return True if kind in ("graph", "ripple") else card_images.requires_render(tier)
 
 
 def _kind_channel_enabled(tier: Tier, kind: str, label: str) -> bool:
@@ -195,6 +198,27 @@ def _kind_channel_enabled(tier: Tier, kind: str, label: str) -> bool:
         return True
     key = f"{kind.upper()}_POST_{label.upper()}_ENABLED"
     return str(tier.raw.get(key, "true")).strip().lower() != "false"
+
+
+def _ripple_cooled(tkey: str, tier: Tier) -> set[str]:
+    """Companies featured by a ripple post within RIPPLE_COOLDOWN_DAYS (default 21) —
+    same rule as the weekly digest, so one company isn't the subject every week."""
+    import json
+    try:
+        days = int(str(tier.raw.get("RIPPLE_COOLDOWN_DAYS", "21")))
+    except ValueError:
+        days = 21
+    cut = datetime.now(timezone.utc) - timedelta(days=days)
+    out: set[str] = set()
+    for row in posted_log.all_entries(tkey):
+        try:
+            when = datetime.fromisoformat(row["posted_at"])
+            keys = (json.loads(row.get("response") or "{}") or {}).get("keys") or []
+        except (ValueError, TypeError, json.JSONDecodeError):
+            continue
+        if when >= cut:
+            out.update(keys)
+    return out
 
 
 def _thread_lead_in(text: str, max_chars: int = 50) -> str:
@@ -269,6 +293,7 @@ def pick_unposted(tier: Tier, since, *, oldest: bool = False,
         if sid not in done and (not want_channels or want_channels <= chs):
             done.add(sid)
     posted = done | pending_ids_for(tkey) | (exclude or set())
+    cooled = _ripple_cooled(tkey, tier) if kind == "ripple" else set()
     # A card tier must never surface an item without the image its kind needs:
     # an `attach` channel would publish it imageless. Not optional for
     # kind="graph" — --ready-only only ADDS to this for kind="card".
@@ -286,6 +311,16 @@ def pick_unposted(tier: Tier, since, *, oldest: bool = False,
             if sid and sid not in posted:
                 if ready_only and not _ready(tier, sid, kind):
                     continue   # no image yet for this kind — would post imageless
+                if kind == "ripple":
+                    # robotics v2: only cards that clear the ripple gate (confidence,
+                    # >=3 entities, a usable chain), with their company on cooldown.
+                    ok, _why = ripple.gate(it, ripple_min_conf(tier), card_conf=card_confidence(it))
+                    if not ok:
+                        continue
+                    ch = ripple.pick_chain(it)
+                    if ch["key"] in cooled:
+                        continue
+                    it["_score"] = ripple.edge_rank(ch["edges"][-1]) + (0.15 if ch["angle"] == "chain" else 0)
                 # X-only run: skip cards below the conviction gate. A filter,
                 # not a quota — COUNT posts however many pass, maybe zero.
                 if want_channels == {"X"}:
@@ -317,6 +352,11 @@ def pick_unposted(tier: Tier, since, *, oldest: bool = False,
             interleave_n = 0
         if interleave_n > 0 and len(done) % interleave_n == 0:
             eff_oldest = False
+    if kind == "ripple":
+        # New catalysts first (last 3 days, best score), then the backlog by score.
+        recent_cut = (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%d")
+        items.sort(key=lambda it: (it["_when"][:10] >= recent_cut, it["_score"]), reverse=True)
+        return items[0]["_id"]
     items.sort(key=lambda it: it["_when"], reverse=not eff_oldest)
     return items[0]["_id"]
 
@@ -532,7 +572,9 @@ def run_tier(tier_id: str, *, push: bool, since, regenerate: bool = False,
         staged = True
     else:
         try:
-            bundle = recipe_graph(tier, source_id) if kind == "graph" else recipe_single(tier, source_id)
+            bundle = (recipe_graph(tier, source_id) if kind == "graph"
+                      else recipe_ripple(tier, source_id) if kind == "ripple"
+                      else recipe_single(tier, source_id))
         except Exception as e:  # noqa: BLE001
             print(f"[{tier_id}] compose failed for {source_id}: {e}", file=sys.stderr)
             result["status"] = "error"
@@ -712,11 +754,17 @@ def run_tier(tier_id: str, *, push: bool, since, regenerate: bool = False,
     # posted when every channel was REJECTED — a 429 batch silently consumed 9
     # cards that never went anywhere and could never be retried.
     if any_published:
+        resp = {"channels": result["channels"]}
+        if kind == "ripple":     # the company in focus -> 21-day cooldown (read by _ripple_cooled)
+            try:
+                resp["keys"] = [ripple.pick_chain(build_source(tier.sources[0], tier).get(source_id))["key"]]
+            except Exception:  # noqa: BLE001 — never lose the posted record over the cooldown key
+                pass
         mark_posted(source_type=source_type, source_id=source_id,
                     tier=tkey, mode="now", text=text,
                     integration_ids=iids,
                     postiz_post_id=",".join(c.get("url", "") for c in result["channels"]),
-                    response={"channels": result["channels"]})
+                    response=resp)
         result["status"] = "posted"
     elif any_throttled:
         print(f"    [{tier_id}] left UNPOSTED — Postiz API rate limit hit "
@@ -766,7 +814,7 @@ def main() -> int:
                    help="skip the pre-flight worker check/heal before publishing")
     p.add_argument("--check", action="store_true",
                    help="health check only (worker pollers + channels), no posting")
-    p.add_argument("--kind", choices=["card", "graph"], default="card",
+    p.add_argument("--kind", choices=["card", "graph", "ripple"], default="card",
                    help="'card' (default): the usual catalyst-card post. "
                         "'graph': the standalone entity-dependency-map post "
                         "(docs/robotics.md) — a separate post, own image, "

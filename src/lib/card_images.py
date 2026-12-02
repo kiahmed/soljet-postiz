@@ -43,8 +43,8 @@ def _gcs_config(tier, kind: str = "cards") -> tuple[str, str] | None:
     bucket = str(raw.get("RENDER_GCS_BUCKET", "") or "").strip()
     if not bucket:
         return None
-    key = "RENDER_GCS_GRAPH_PREFIX" if kind == "graphs" else "RENDER_GCS_PREFIX"
-    default = "graphs" if kind == "graphs" else "cards"
+    key = {"graphs": "RENDER_GCS_GRAPH_PREFIX", "minis": "RENDER_GCS_MINI_PREFIX"}.get(kind, "RENDER_GCS_PREFIX")
+    default = {"graphs": "graphs", "minis": "minis"}.get(kind, "cards")
     prefix = str(raw.get(key, "") or default).strip().strip("/")
     return bucket, prefix
 
@@ -123,7 +123,7 @@ def png_dir(tier) -> Path | None:
     return Path(env) if env else resolved   # nonexistent → treated as "no dir"
 
 
-def graph_blob(tier, card_id: str):
+def graph_blob(tier, card_id: str, kind: str = "graphs"):
     """(generation, fetch) for this card's graph in GCS, or None on any failure;
     fetch() returns the PNG bytes (call it only on a cache miss). catalyst-knowledge-graph overwrites graphs/<card_id>.png in
     place on every re-render with no cache-buster (soljet_postiz_posters_
@@ -132,7 +132,7 @@ def graph_blob(tier, card_id: str):
     (if_generation_match) rather than from the public /graph-img/ URL, whose
     `Cache-Control: max-age=3600` could let any shared cache hand back the
     previous render and get it stored under the NEW generation's filename."""
-    cfg = _gcs_config(tier, "graphs")
+    cfg = _gcs_config(tier, kind)
     if not cfg or not card_id:
         return None
     try:
@@ -172,6 +172,16 @@ def has_graph(tier, card_id: str) -> bool:
     if not card_id:
         return False
     ids = _gcs_rendered_ids(tier, kind="graphs")
+    return card_id in ids if ids is not None else False
+
+
+def has_mini(tier, card_id: str) -> bool:
+    """True if this card's mini-graph poster exists under RENDER_GCS_MINI_PREFIX
+    (default `minis/`; until catalyst-knowledge-graph ships those renders the
+    tier can point the prefix at `graphs/`). Fails closed like has_graph()."""
+    if not card_id:
+        return False
+    ids = _gcs_rendered_ids(tier, kind="minis")
     return card_id in ids if ids is not None else False
 
 

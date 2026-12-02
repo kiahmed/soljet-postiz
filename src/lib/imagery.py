@@ -96,8 +96,8 @@ def auto_media(tier: Tier, bundle: PostBundle, recipe_name: str,
 
     ctx = bundle.context or {}
 
-    if kind == "graph":
-        graph = _og_graph_image(tier, bundle.source_id, ctx)
+    if kind in ("graph", "ripple"):
+        graph = _og_graph_image(tier, bundle.source_id, ctx, kind=kind)
         return [graph] if graph else []
 
     # 1b. Simmer (Facades): the per-product Cloud Run screenshot service is the
@@ -322,7 +322,7 @@ def _og_card_image(ctx: dict) -> Path | None:
         return None
 
 
-def _og_graph_image(tier: Tier, card_id: str, ctx: dict) -> Path | None:
+def _og_graph_image(tier: Tier, card_id: str, ctx: dict, kind: str = "graph") -> Path | None:
     """Download the entity-subgraph PNG for this card (docs/robotics.md) —
     the second image attached alongside the card on channels whose
     GRAPH_IMAGE_POLICY is "second_image". None if the graph isn't rendered yet
@@ -332,9 +332,11 @@ def _og_graph_image(tier: Tier, card_id: str, ctx: dict) -> Path | None:
     card = ctx.get("card")
     if isinstance(card, dict) and len(card.get("entities") or []) < 3:
         return None
-    if not card_images.has_graph(tier, card_id):
+    ripple = kind == "ripple"          # mini-graph poster (RENDER_GCS_MINI_PREFIX)
+    if not (card_images.has_mini(tier, card_id) if ripple else card_images.has_graph(tier, card_id)):
         return None
-    template = tier.raw.get("KG_GRAPH_URL_TEMPLATE", "").strip()
+    template = (tier.raw.get("KG_MINI_URL_TEMPLATE") or tier.raw.get("KG_GRAPH_URL_TEMPLATE", "")).strip() \
+        if ripple else tier.raw.get("KG_GRAPH_URL_TEMPLATE", "").strip()
     if not template:
         return None
     try:
@@ -346,8 +348,8 @@ def _og_graph_image(tier: Tier, card_id: str, ctx: dict) -> Path | None:
     # forever (ROB-101726-005 went out edge-less). Key on the GCS generation,
     # and read the bytes from GCS pinned to that generation (not the cacheable
     # public URL). GCS unreachable -> fall back to the URL, never cached.
-    base = f"graph_og_{_hash(url)}"
-    blob = card_images.graph_blob(tier, card_id)
+    base = f"{'mini' if ripple else 'graph'}_og_{_hash(url)}"
+    blob = card_images.graph_blob(tier, card_id, kind="minis" if ripple else "graphs")
     gen, fetch = blob if blob else (None, None)
     out = CACHE_DIR / f"{base}_{gen or 'nogen'}.png"
     if gen and out.exists() and out.stat().st_size > 1000:
