@@ -315,7 +315,7 @@ def _og_card_image(ctx: dict, tier: Tier | None = None) -> Path | None:
         card = ctx.get("card") if isinstance(ctx.get("card"), dict) else {}
         cid = (card.get("card_id") or card.get("id") or "") or link.split("?")[0].rstrip("/").rsplit("/", 1)[-1]
         template = str((tier.raw if tier is not None else {}).get("KG_CARD_IMG_URL_TEMPLATE", "") or "").strip()
-        if template and cid:
+        if template and cid and _re.fullmatch(r"[A-Za-z0-9_-]{1,80}", str(cid)):   # id goes into a URL path
             img_url = template.format(card_id=cid)
             # the route always serves CURRENT data: key the local copy by hour, never forever
             out = CACHE_DIR / f"card_og_{_hash(img_url)}_{datetime.now(timezone.utc):%Y%m%d%H}.png"

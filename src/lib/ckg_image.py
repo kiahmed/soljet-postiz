@@ -15,6 +15,7 @@ import urllib.request
 from collections.abc import Callable
 
 UA = "arboryx-daily/1.0"
+MAX_BYTES = 15 * 1024 * 1024     # a poster is ~100-500 KB; never buffer an unbounded body
 
 
 def is_image(data: bytes) -> bool:
@@ -25,13 +26,20 @@ def fetch_bytes(url: str, *, attempts: int = 4, timeout: float = 45.0,
                 backoff: tuple[float, ...] = (3.0, 6.0, 10.0),
                 validate: Callable[[bytes], bool] | None = None,
                 sleep: Callable[[float], None] = time.sleep, label: str = "image") -> bytes | None:
-    """GET `url`; retry on timeout / HTTP error / failed validation. None if all attempts fail."""
+    """GET `url`; retry on timeout / HTTP error / failed validation. None if all attempts fail.
+    Only http(s) URLs: urllib would also open file:// and ftp:// (the og:image fallback follows a URL
+    the page gives us), which must never be read."""
+    if not str(url).lower().startswith(("https://", "http://")):
+        print(f"    [img] {label}: refusing non-http(s) URL", file=sys.stderr)
+        return None
     for i in range(1, attempts + 1):
         t0 = time.time()
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA})
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                data = r.read()
+                data = r.read(MAX_BYTES + 1)
+            if len(data) > MAX_BYTES:
+                raise ValueError("response too large")
             if validate is None or validate(data):
                 if i > 1:
                     print(f"    [img] {label}: ok on attempt {i}/{attempts} ({time.time() - t0:.1f}s)", file=sys.stderr)
