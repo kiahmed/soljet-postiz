@@ -101,6 +101,15 @@ uncommitted in their public repo, strategy details trimmed). Still open: decisio
 layer/chokepoint format, backlog date tag, card-vs-ripple mix tuning (slots currently 6/day all ripple), X resume,
 a follow-up to CKG confirming when `graphs/` is safe to stop, pushing the local commits.
 
+**CKG notice 2026-12-02 (read 2026-12-03) — incorporated:** (1) order/via R1 DONE by CKG: all 1,024 cards rewritten,
+1,021 labelled, 167 with an order-3 chain (eligible pool now: 14 chain / 124 second-order / 16 story-only). (2) CKG stops
+storing card/graph PNGs; `/card-img/<id>.png` and `/graph-img/<id>.png` are drawn on demand (cold ~13–15 s, then cached):
+the poster now sets `KG_IMAGES_ON_DEMAND="true"` + `KG_CARD_IMG_URL_TEMPLATE`, fetches with retries (`src/lib/ckg_image.py`:
+4 attempts, 45 s each, backoff) and an attach channel waits for its image — never posts imageless; the bucket is no
+longer used for readiness. The poster does NOT draw card images itself (CKG's option 2: fetch the URL, allow ~10–15 s).
+(3) R5 legend/R6 link: no change needed. (4) Event dedup: ROB-071826-004 and ROB-071426-002 (certain repeats) were already
+posted; the general fix is still open on CKG's side. Staged posts and cached images were cleared so the next posts use the new data.
+
 ### C. Why "missing links" mattered, in plain words
 (Filed with CKG as R1 in the ticket above.)
 - CKG now labels each edge: order 1 = the story, order 2 = a company hit by it, order 3 = a company

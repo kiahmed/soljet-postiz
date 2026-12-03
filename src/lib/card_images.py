@@ -153,6 +153,8 @@ def has_render(tier, card_id: str) -> bool:
     claim a render exists without having actually seen it."""
     if not card_id:
         return False
+    if on_demand(tier):
+        return True
     if _gcs_config(tier):
         ids = _gcs_rendered_ids(tier)
         return card_id in ids if ids is not None else False
@@ -171,8 +173,17 @@ def has_graph(tier, card_id: str) -> bool:
     like has_render()."""
     if not card_id:
         return False
+    if on_demand(tier):
+        return True
     ids = _gcs_rendered_ids(tier, kind="graphs")
     return card_id in ids if ids is not None else False
+
+
+def on_demand(tier) -> bool:
+    """KG_IMAGES_ON_DEMAND="true": catalyst-knowledge-graph draws card/graph images on request
+    (/card-img/<id>.png, /graph-img/<id>.png) instead of storing PNGs in the bucket, so every
+    catalyst counts as 'rendered' and the image is fetched (patiently) when composing the post."""
+    return str((getattr(tier, "raw", {}) or {}).get("KG_IMAGES_ON_DEMAND", "")).strip().lower() in ("true", "1", "yes")
 
 
 def has_mini(tier, card_id: str) -> bool:
@@ -181,6 +192,8 @@ def has_mini(tier, card_id: str) -> bool:
     tier can point the prefix at `graphs/`). Fails closed like has_graph()."""
     if not card_id:
         return False
+    if on_demand(tier):
+        return True
     ids = _gcs_rendered_ids(tier, kind="minis")
     return card_id in ids if ids is not None else False
 
@@ -188,7 +201,9 @@ def has_mini(tier, card_id: str) -> bool:
 def renders_available(tier) -> bool:
     """True if this tier has a working render source at all — GCS reachable, or
     a local dir present — so callers can tell 'no pipeline' apart from
-    'pipeline exists, this card isn't rendered'."""
+    'pipeline exists, this card isn't rendered'. On-demand tiers: always."""
+    if on_demand(tier):
+        return True
     if _gcs_config(tier):
         return _gcs_rendered_ids(tier) is not None
     d = png_dir(tier)

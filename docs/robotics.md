@@ -1095,3 +1095,8 @@ change. Pool = catalysts not yet posted in any format; no eligible catalyst → 
 `RIPPLE_IMAGE_SOURCE="render"` (tier.config; default `"bucket"`): the poster draws the chain-only mini graph itself
 (`src/lib/ripple_image.py`, CKG's poster style, all evidence types, focused on the chain when a card has more than 6
 companies) instead of reading CKG's image from `RENDER_GCS_MINI_PREFIX`.
+
+`KG_IMAGES_ON_DEMAND="true"` (tier.config): CKG draws `/card-img/<id>.png` and `/graph-img/<id>.png` on request (cold start
+~13–15 s). `src/lib/ckg_image.py` fetches them patiently (4 attempts × 45 s, backoff 3/6/10 s, PNG check); every catalyst
+counts as rendered (no bucket listing); an `attach` channel on such a tier never posts without its image (it retries on the
+next fire). The rollback for `RIPPLE_IMAGE_SOURCE` ("bucket") fetches the graph URL on demand, not the bucket.

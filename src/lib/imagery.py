@@ -38,6 +38,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -133,9 +134,11 @@ def auto_media(tier: Tier, bundle: PostBundle, recipe_name: str,
 
     # 2b. Attach path — prefer the destination's own per-card og:image PNG.
     if force_attach and ctx.get("deep_link"):
-        og = _og_card_image(ctx)
+        og = _og_card_image(ctx, tier)
         if og:
             return [og]
+        if card_images.on_demand(tier):
+            return []        # on-demand tier: the REAL card image or nothing — no substitute ladder
 
     # Optional LLM router — reorders strategies, doesn't bypass user media
     forced_strategy = _llm_pick_strategy(bundle, recipe_name) if _llm_router_on() else None
@@ -292,7 +295,7 @@ def _matrix_snap(tier: Tier, bundle: PostBundle, ctx: dict) -> Path | None:
         return None
 
 
-def _og_card_image(ctx: dict) -> Path | None:
+def _og_card_image(ctx: dict, tier: Tier | None = None) -> Path | None:
     """Download the deep-link page's og:image (the destination's server-rendered
     per-card PNG) into the imagery cache and return its path, or None.
 
@@ -305,28 +308,33 @@ def _og_card_image(ctx: dict) -> Path | None:
         return None
     try:
         import re as _re
-        import urllib.request
+        from .ckg_image import fetch_bytes, fetch_png
 
-        def _fetch(url: str, timeout: int) -> bytes:
-            req = urllib.request.Request(url, headers={"User-Agent": "arboryx-daily/1.0"})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.read()
-
-        html = _fetch(link, 25).decode("utf-8", "ignore")
-        m = _re.search(r'property=["\']og:image["\']\s+content=["\']([^"\']+)["\']', html)
-        if not m:
-            return None
-        img_url = m.group(1)
-        out = CACHE_DIR / f"card_og_{_hash(img_url)}.png"
+        # CKG draws /card-img/<id>.png ON DEMAND now (cold ~13-15 s, then cached): ask for it by id
+        # when the tier gives the URL template, and wait/retry instead of giving up on one slow reply.
+        card = ctx.get("card") if isinstance(ctx.get("card"), dict) else {}
+        cid = (card.get("card_id") or card.get("id") or "") or link.split("?")[0].rstrip("/").rsplit("/", 1)[-1]
+        template = str((tier.raw if tier is not None else {}).get("KG_CARD_IMG_URL_TEMPLATE", "") or "").strip()
+        if template and cid:
+            img_url = template.format(card_id=cid)
+            # the route always serves CURRENT data: key the local copy by hour, never forever
+            out = CACHE_DIR / f"card_og_{_hash(img_url)}_{datetime.now(timezone.utc):%Y%m%d%H}.png"
+        else:
+            html = (fetch_bytes(link, attempts=3, timeout=30, label="card page") or b"").decode("utf-8", "ignore")
+            m = _re.search(r'property=["\']og:image["\']\s+content=["\']([^"\']+)["\']', html)
+            if not m:
+                return None
+            img_url = m.group(1)
+            out = CACHE_DIR / f"card_og_{_hash(img_url)}.png"
         if out.exists() and out.stat().st_size > 1000:
             return out
-        data = _fetch(img_url, 30)
-        if not (data[:8].startswith(b"\x89PNG") or data[:2] == b"\xff\xd8"):
-            return None  # not a real image (e.g. a "not found" html body)
+        data = fetch_png(img_url, label="card image")
+        if data is None:
+            return None  # every attempt failed: the caller must NOT post imageless
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         out.write_bytes(data)
         return out
-    except Exception:  # noqa: BLE001 — degrade to the next ladder step / link card
+    except Exception:  # noqa: BLE001 — degrade to the next ladder step / skip
         return None
 
 
@@ -401,10 +409,10 @@ def _og_graph_image(tier: Tier, card_id: str, ctx: dict, kind: str = "graph") ->
     try:
         data = fetch() if fetch else None
         if data is None:
-            import urllib.request
-            req = urllib.request.Request(url, headers={"User-Agent": "arboryx-daily/1.0"})
-            with urllib.request.urlopen(req, timeout=30) as r:
-                data = r.read()
+            from .ckg_image import fetch_png     # CKG draws it on demand: wait + retry (cold start ~15 s)
+            data = fetch_png(url, label="graph image")
+            if data is None:
+                return None
         if not (data[:8].startswith(b"\x89PNG") or data[:2] == b"\xff\xd8"):
             return None  # not a real image (e.g. a "not found" html body)
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
