@@ -758,9 +758,10 @@ def run_tier(tier_id: str, *, push: bool, since, regenerate: bool = False,
             tier, label, source_type=source_type, source_id=source_id,
             parts=ch_base_parts, entities_cache=entities_cache)
         policy = tier.imagery_policy.get(label.lower(), "legacy")
-        if kind == "ripple" and not ch_media:
+        if kind == "ripple" and not ch_media and label not in already_done and label not in already_failed:
             # The base-media check above looks at the single-decision list; the CHANNEL's list (attach
             # policy re-resolves the image) is what actually gets posted. A ripple post is its picture.
+            # (Not for a channel already published/given up on: NO_IMAGE would overwrite its recorded state.)
             print(f"    [{label}] NOT POSTED — ripple has no image for this channel", file=sys.stderr)
             result["channels"].append({"channel": label, "state": "NO_IMAGE"})
             continue
