@@ -230,9 +230,12 @@ def _run_labels(tier: Tier, channel: str | None) -> list[str]:
     return [l for l in labs if not channel or l.lower() == channel.lower()]
 
 
-def _ripple_cooled(tkey: str, tier: Tier) -> set[str]:
+def _ripple_cooled(tkey: str, tier: Tier, want_channels: set[str] | None = None) -> set[str]:
     """Companies featured by a ripple post within RIPPLE_COOLDOWN_DAYS (default 21) —
-    same rule as the weekly digest, so one company isn't the subject every week."""
+    same rule as the weekly digest, so one company isn't the subject every week.
+    PER CHANNEL: a row only cools the channels it actually went out on, so a LinkedIn post about
+    a company never stops X from posting that catalyst (and vice versa). Rows with no channel
+    info (older records) cool every channel."""
     import json
     try:
         days = int(str(tier.raw.get("RIPPLE_COOLDOWN_DAYS", "21")))
@@ -244,11 +247,17 @@ def _ripple_cooled(tkey: str, tier: Tier) -> set[str]:
         for row in posted_log.all_entries(k):
             try:
                 when = datetime.fromisoformat(row["posted_at"])
-                keys = (json.loads(row.get("response") or "{}") or {}).get("keys") or []
+                resp = json.loads(row.get("response") or "{}") or {}
+                keys = resp.get("keys") or []
             except (ValueError, TypeError, json.JSONDecodeError):
                 continue
-            if when >= cut:
-                out.update(keys)
+            if when < cut:
+                continue
+            chans = {c.get("channel") for c in (resp.get("channels") or []) if isinstance(c, dict)
+                     and c.get("state") in ("PUBLISHED", "QUEUE", "SCHEDULE")}
+            if want_channels and chans and not want_channels <= chans:
+                continue                      # that post went out elsewhere: it doesn't cool THIS channel
+            out.update(keys)
     return out
 
 
@@ -345,7 +354,7 @@ def pick_unposted(tier: Tier, since, *, oldest: bool = False,
         for sid_, chs in posted_log.failed_channels(_bk(tier.id, "ripple")).items():     # NO_IMAGE parks
             if not want_channels or want_channels <= chs:
                 posted.add(sid_)
-        cooled = _ripple_cooled(tkey, tier)
+        cooled = _ripple_cooled(tkey, tier, want_channels)
     # A card tier must never surface an item without the image its kind needs:
     # an `attach` channel would publish it imageless. Not optional for
     # kind="graph" — --ready-only only ADDS to this for kind="card".

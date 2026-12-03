@@ -19,7 +19,9 @@ the patient image fetch, the no-image-no-post guard. To resume X:
    0.85 confidence gate carries one, so X would see "nothing new"): `posted_log.clear_failed(tier_key, source_id, "X")`
    for each, for tier keys `arboryx.robotics` and `arboryx.robotics:graph`.
 4. Needs a paid X API / another provider first (X credits).
-(Fixed 2026-12-03: the ripple picker no longer treats a catalyst posted on LinkedIn as taken for X — channel-aware.)
+(Fixed 2026-12-03: the ripple picker no longer treats a catalyst posted on LinkedIn as taken for X — channel-aware, and the 21-day
+company cooldown is per channel too: a LinkedIn post about a company never blocks X, X's own posts cool only X. Decision: each channel's
+feed rotates companies on its own; the same catalyst may go to both channels.)
 
 ### A. Status right now
 - **X is PAUSED** (2026-12-01). The three X rows are commented out of `ops/scheduler/channels.conf`
