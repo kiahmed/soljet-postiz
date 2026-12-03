@@ -22,8 +22,8 @@ def is_image(data: bytes) -> bool:
     return bool(data) and (data[:8].startswith(b"\x89PNG") or data[:2] == b"\xff\xd8")
 
 
-def fetch_bytes(url: str, *, attempts: int = 4, timeout: float = 45.0,
-                backoff: tuple[float, ...] = (3.0, 6.0, 10.0),
+def fetch_bytes(url: str, *, attempts: int = 3, timeout: float = 30.0,
+                backoff: tuple[float, ...] = (3.0, 6.0),
                 validate: Callable[[bytes], bool] | None = None,
                 sleep: Callable[[float], None] = time.sleep, label: str = "image") -> bytes | None:
     """GET `url`; retry on timeout / HTTP error / failed validation. None if all attempts fail.

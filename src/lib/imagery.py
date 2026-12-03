@@ -325,6 +325,12 @@ def _og_card_image(ctx: dict, tier: Tier | None = None) -> Path | None:
             if not m:
                 return None
             img_url = m.group(1)
+            # Backup path only: follow the page's image link ONLY if it stays on our own site
+            # (https, same host as the card link or an arboryx.ai host) — never an arbitrary/internal URL.
+            from urllib.parse import urlparse
+            host, link_host = (urlparse(img_url).hostname or "").lower(), (urlparse(link).hostname or "").lower()
+            if urlparse(img_url).scheme != "https" or not (host == link_host or host == "arboryx.ai" or host.endswith(".arboryx.ai")):
+                return None
             out = CACHE_DIR / f"card_og_{_hash(img_url)}.png"
         if out.exists() and out.stat().st_size > 1000:
             return out
