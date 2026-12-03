@@ -329,11 +329,22 @@ def pick_unposted(tier: Tier, since, *, oldest: bool = False,
         # The new format covers catalysts NOT yet posted in ANY format (card, graph,
         # ripple) — never re-post a catalyst that already went out — and a company
         # that was a ripple subject recently sits out RIPPLE_COOLDOWN_DAYS.
+        # CHANNEL-AWARE: a catalyst that went out on LinkedIn must still be postable to X (and vice
+        # versa) — it only counts as taken for the channels THIS run wants, as with card posts.
         for k in ("card", "graph", "ripple"):
             ok_ = _bk(tier.id, k)
             if ok_ != tkey:
-                posted |= set(posted_log.published_channels(ok_)) | pending_ids_for(ok_)
-        posted |= set(posted_log.failed_channels(_bk(tier.id, "ripple")))      # NO_IMAGE parks
+                for sid_, chans in posted_log.published_channels(ok_).items():
+                    if chans is None:                       # pre-channel-tracking row -> handled
+                        posted.add(sid_)
+                        continue
+                    got = {ch for ch, st in chans.items() if st == "PUBLISHED"}
+                    if not want_channels or want_channels <= got:
+                        posted.add(sid_)
+                posted |= pending_ids_for(ok_)
+        for sid_, chs in posted_log.failed_channels(_bk(tier.id, "ripple")).items():     # NO_IMAGE parks
+            if not want_channels or want_channels <= chs:
+                posted.add(sid_)
         cooled = _ripple_cooled(tkey, tier)
     # A card tier must never surface an item without the image its kind needs:
     # an `attach` channel would publish it imageless. Not optional for

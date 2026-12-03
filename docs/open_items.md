@@ -10,6 +10,17 @@ Last updated: 2026-12-02
 
 ## Robotics (`arboryx.robotics`)
 
+### X resume checklist (verified in a simulation 2026-12-03; X is still paused)
+Shared code already applies to X: 280-limit thread split (Postiz's measure), hashtag/handle fitting, the attach image,
+the patient image fetch, the no-image-no-post guard. To resume X:
+1. Uncomment the 3 X rows in `ops/scheduler/channels.conf` and `gcloud scheduler jobs resume` the 3 X jobs.
+2. Set `RIPPLE_POST_X_ENABLED="true"` in the robotics `tier.config` — otherwise the X slot falls back to the OLD card format.
+3. Clear the X failure marks (292 cards were parked by the credits outage; every one of the 90 catalysts that clear X's
+   0.85 confidence gate carries one, so X would see "nothing new"): `posted_log.clear_failed(tier_key, source_id, "X")`
+   for each, for tier keys `arboryx.robotics` and `arboryx.robotics:graph`.
+4. Needs a paid X API / another provider first (X credits).
+(Fixed 2026-12-03: the ripple picker no longer treats a catalyst posted on LinkedIn as taken for X — channel-aware.)
+
 ### A. Status right now
 - **X is PAUSED** (2026-12-01). The three X rows are commented out of `ops/scheduler/channels.conf`
   (uncommitted — waiting for the security reviewer) and the Cloud Scheduler jobs `postiz-daily-x`,
