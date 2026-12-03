@@ -64,7 +64,7 @@ def attach_media(client, tier, source_type: str, source_id: str,
     dl = deep_link_from_text(text)
     if dl:
         ctx["deep_link"] = dl
-    if source_type in ("cards_json", "firestore_cards", "simmer_api") and tier.sources:
+    if source_type in ("cards_json", "firestore_cards", "simmer_api", "ripple") and tier.sources:
         try:
             ctx["card"] = build_source(tier.sources[0], tier).get(source_id)
         except Exception:  # noqa: BLE001
