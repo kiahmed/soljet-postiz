@@ -22,6 +22,9 @@ the patient image fetch, the no-image-no-post guard. To resume X:
 (Fixed 2026-12-03: the ripple picker no longer treats a catalyst posted on LinkedIn as taken for X — channel-aware, and the 21-day
 company cooldown is per channel too: a LinkedIn post about a company never blocks X, X's own posts cool only X. Decision: each channel's
 feed rotates companies on its own; the same catalyst may go to both channels.)
+Note: the cooldown/exclusion tests use `want_channels <= row_channels`, which is right for the per-channel scheduler rows (one channel per run).
+A run that wants SEVERAL channels at once (`--channel` omitted) would not be cooled by a LinkedIn-only row — if multi-channel ripple runs are
+ever used, change it to "cool if ANY wanted channel is covered" or run per channel.
 
 ### A. Status right now
 - **X is PAUSED** (2026-12-01). The three X rows are commented out of `ops/scheduler/channels.conf`
