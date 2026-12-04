@@ -198,6 +198,7 @@ class MatrixAPI(Source):
             "id": None,
             "symbol": sym,
             "strategy": pick.get("short") or pick.get("name") or pick.get("strategy"),
+            "spread_type": pick.get("spread_type") or pick.get("type"),
             "composite": pick.get("composite_score"),
             "tags": tags,
             "net_prem": pick.get("net_premium"),

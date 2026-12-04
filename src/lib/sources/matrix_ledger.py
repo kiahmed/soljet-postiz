@@ -115,7 +115,8 @@ def card_from_row(row: dict, source_id: str) -> dict:
     card["graded"] = trust.get("graded")
 
     if state == "pick_result":
-        for k in ("result", "entry_premium", "exit_premium", "favorable_delta", "held_minutes"):
+        for k in ("result", "entry_premium", "exit_premium", "favorable_delta", "held_minutes",
+                  "close_reason", "target_level", "target_price"):
             card[k] = attrs.get(k)
     if state == "daily_recap":
         card["session_date"] = attrs.get("session_date")

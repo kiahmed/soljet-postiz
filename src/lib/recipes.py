@@ -557,6 +557,9 @@ def _matrix_grid_tags(entry: dict) -> list[str]:
 _MATRIX_CORE_HASHTAGS = ["#Derivatives"]
 _MATRIX_CREDIT_STRATEGIES = {"bull put", "bear call", "iron condor", "iron fly"}
 _MATRIX_DEBIT_STRATEGIES = {"bull call", "bear put", "call fly", "put fly"}
+# Level-engine strategies (2026-12): long premium, not spreads.
+_MATRIX_LONG_OPTION_STRATEGIES = {"long call", "long put"}
+_MATRIX_VOLATILITY_STRATEGIES = {"straddle", "strangle", "long straddle", "long strangle"}
 _MATRIX_STATE_HASHTAGS = {
     "pick_selected": "#OptionsPremium",
     "daily_recap": "#TrackRecord",
@@ -569,16 +572,22 @@ _MATRIX_STATE_HASHTAGS = {
 }
 
 
-def _matrix_hashtags(st: str, strategy: str | None) -> list[str]:
+def _matrix_hashtags(st: str, strategy: str | None, spread_type: str | None = None) -> list[str]:
     """~3 tags, same target as composer.py's HASHTAG_TARGET convention: one
-    core fintech/derivatives tag, one for the strategy's credit/debit shape
-    (skipped when strategy is the "a setup" fallback — nothing real to tag),
-    one for the post moment (bias/walls/track-record/etc.)."""
+    core fintech/derivatives tag, one for the strategy's shape (skipped when
+    strategy is the "a setup" fallback — nothing real to tag), one for the post
+    moment (bias/walls/track-record/etc.). The engine's own `spread_type` wins
+    over the name lookup when it says credit/debit."""
     tags = list(_MATRIX_CORE_HASHTAGS)
     s = (strategy or "").strip().lower()
-    if s in _MATRIX_CREDIT_STRATEGIES:
+    t = (spread_type or "").strip().lower()
+    if s in _MATRIX_LONG_OPTION_STRATEGIES:
+        tags.append("#LongOptions")
+    elif s in _MATRIX_VOLATILITY_STRATEGIES:
+        tags.append("#VolatilityTrading")
+    elif t == "credit" or (not t and s in _MATRIX_CREDIT_STRATEGIES):
         tags.append("#CreditSpread")
-    elif s in _MATRIX_DEBIT_STRATEGIES:
+    elif t == "debit" or (not t and s in _MATRIX_DEBIT_STRATEGIES):
         tags.append("#DebitSpread")
     state_tag = _MATRIX_STATE_HASHTAGS.get(st)
     if state_tag:
@@ -660,8 +669,16 @@ def compose_matrix(tier: Tier, card: dict, *, max_chars: int = 260) -> str:
         bits = [f"${sym} — {strategy} {verdict_word}."]
         entry = _fmt_num(card.get("entry_premium"), nd=2)
         exit_ = _fmt_num(card.get("exit_premium"), nd=2)
+        tgt_name = (card.get("target_level") or "").strip()
+        tgt_px = _fmt_num(card.get("target_price"), nd=1)
+        tgt = (f"{tgt_name} ({tgt_px})" if tgt_name and tgt_px else tgt_name or tgt_px or "")
         if entry is not None and exit_ is not None:
             bits.append(f"${entry} to ${exit_}.")
+        elif tgt:
+            # Level engine (2026-12): graded "target reached before invalidation",
+            # no entry/exit premium — say which level decided it.
+            bits.append(f"Target {tgt} reached before invalidation." if result == "win"
+                        else f"Invalidated before target {tgt}.")
         held = card.get("held_minutes")
         try:
             held_i = int(float(held))
@@ -698,7 +715,7 @@ def compose_matrix(tier: Tier, card: dict, *, max_chars: int = 260) -> str:
     bits.append("A snapshot of engine state, not advice.")
 
     text = " ".join(b for b in bits if b)
-    text = _append_hashtags(text, _matrix_hashtags(st, strategy), max_chars)
+    text = _append_hashtags(text, _matrix_hashtags(st, strategy, card.get("spread_type")), max_chars)
     if len(text) > max_chars:
         text = text[: max_chars - 1].rstrip() + "…"
     return text

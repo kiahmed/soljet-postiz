@@ -60,5 +60,10 @@ def integration_ids_for(tier: Tier) -> list[str]:
             if os.getenv("LINKEDIN_ENABLED", "false").lower() == "true":
                 ids.append(c)
             continue
+        # Per-tier X kill switch (default on) — e.g. Matrix while the X API
+        # has no credits.
+        if c == tier.raw.get("CHANNEL_X_PRIMARY") and \
+                str(tier.raw.get("X_ENABLED", "true")).strip().lower() == "false":
+            continue
         ids.append(c)
     return ids
