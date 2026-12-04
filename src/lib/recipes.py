@@ -669,7 +669,7 @@ def compose_matrix(tier: Tier, card: dict, *, max_chars: int = 260) -> str:
         bits = [f"${sym} — {strategy} {verdict_word}."]
         entry = _fmt_num(card.get("entry_premium"), nd=2)
         exit_ = _fmt_num(card.get("exit_premium"), nd=2)
-        tgt_name = (card.get("target_level") or "").strip()
+        tgt_name = str(card.get("target_level") or "").strip()[:40]
         tgt_px = _fmt_num(card.get("target_price"), nd=1)
         tgt = (f"{tgt_name} ({tgt_px})" if tgt_name and tgt_px else tgt_name or tgt_px or "")
         if entry is not None and exit_ is not None:
