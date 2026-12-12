@@ -15,8 +15,8 @@ not go below 14):
 It only touches Postiz's local records; nothing is deleted on LinkedIn / X.
 The posted log (data/posted_log.sqlite) is the dedupe record and is NOT pruned.
 
-Dry-run by default; --apply to delete. Runs on the host or in the scheduler
-container (both reach the siblings with `docker exec`).
+Dry-run by default; --apply to delete. The `pruner` compose service runs it daily;
+it also runs by hand on the host (both reach the siblings with `docker exec`).
 
   bin/prune.py                 # show what would go
   bin/prune.py --apply         # delete

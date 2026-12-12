@@ -230,29 +230,6 @@ def _catch_up():
         _log(f"catch-up failed: {e}")
 
 
-_pruned_on = None
-
-
-def _prune():
-    """Once a day (and on boot): drop Postiz posts + images older than
-    PRUNE_DAYS (default 14) — see bin/prune.py. PRUNE_ENABLED=0 turns it off."""
-    global _pruned_on
-    today = datetime.now().date()
-    if _pruned_on == today:
-        return
-    _pruned_on = today
-    env = _dotenv()
-    if not _truthy(_cfg(env, "PRUNE_ENABLED", "1")):
-        return
-    try:
-        log = open(os.path.join(REPO, "data", "daily.log"), "a")
-        subprocess.run([sys.executable, os.path.join(REPO, "bin", "prune.py"), "--apply",
-                        "--days", _cfg(env, "PRUNE_DAYS", "14")],
-                       stdout=log, stderr=log, timeout=1800)
-    except Exception as e:  # noqa: BLE001
-        _log(f"prune failed: {e}")
-
-
 def loop():
     env = _dotenv()
     every = max(1, int(_cfg(env, "WATCHDOG_INTERVAL_MIN", "15"))) * 60
@@ -263,7 +240,6 @@ def loop():
         except Exception as e:  # noqa: BLE001
             _log(f"alert pass failed: {e}")
         _catch_up()
-        _prune()
         time.sleep(every)
 
 

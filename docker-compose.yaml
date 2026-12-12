@@ -305,6 +305,29 @@ services:
       postiz:
         condition: service_started
 
+  # Postiz housekeeping, independent of the posters/scheduler (so it stays put
+  # when those move to the cloud). Once a day: bin/prune.py drops posts + upload
+  # images older than PRUNE_DAYS (min/default 14). Always on with the stack.
+  # Reuses the scheduler image only for python3 + the docker CLI.
+  pruner:
+    build:
+      context: .
+      dockerfile: ops/scheduler/Dockerfile
+    container_name: postiz-pruner
+    restart: unless-stopped
+    init: true
+    environment:
+      PRUNE_DAYS: ${PRUNE_DAYS:-14}
+      POSTIZ_PG_USER: ${POSTGRES_USER:-postiz-user}
+      POSTIZ_PG_DB: ${POSTGRES_DB:-postiz-db-local}
+    command: ["bash", "-c", "while true; do python3 /app/bin/prune.py --apply; sleep 86400; done"]
+    volumes:
+      - ./bin/prune.py:/app/bin/prune.py:ro
+      - /var/run/docker.sock:/var/run/docker.sock     # docker exec into postiz-postgres / postiz
+    depends_on:
+      postiz:
+        condition: service_started
+
 volumes:
   postgres-volume:
     external: false
