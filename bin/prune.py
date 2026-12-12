@@ -8,7 +8,8 @@ not go below 14):
 
   - "Post" rows whose publishDate is past the cutoff (any state, soft-deleted
     included) plus their "Errors" / "Comments" / "TagsPosts" rows.
-    Kept: live drafts, recurring posts (intervalInDays), anything scheduled.
+    Drafts untouched for that long go too.
+    Kept: recurring posts (intervalInDays), anything scheduled ahead.
   - "Media" rows past the cutoff that no remaining post (image or inline
     content), saved set, signature, channel avatar or user/app picture still
     points at — and their files under /uploads. That includes media-library
@@ -60,8 +61,7 @@ begin;
 create temp table _p on commit drop as
   select id from "Post"
   where coalesce("publishDate", "createdAt") < {cut}
-    and "intervalInDays" is null
-    and not (state = 'DRAFT' and "deletedAt" is null);
+    and "intervalInDays" is null;
 delete from "Errors"    where "postId" in (select id from _p);
 delete from "Comments"  where "postId" in (select id from _p);
 delete from "TagsPosts" where "postId" in (select id from _p);

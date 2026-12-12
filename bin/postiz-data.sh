@@ -92,6 +92,8 @@ do_export() {
     echo "  ✗ pg_dump failed"; rm -f "$dump"; exit 1
   fi
   [ -s "$dump" ] || { echo "  ✗ dump came out empty"; rm -f "$dump"; exit 1; }
+  # Keep only this dump: older ones just pile up (import uses the newest anyway).
+  find "$EXPORT_DIR" -maxdepth 1 -name 'postiz-db-*.sql' ! -name "$(basename "$dump")" -delete
   echo "  db          $dump ($(du -h "$dump" | cut -f1))"
   echo "              Integration $(count_of Integration)   Post $(count_of Post)   Media $(count_of Media)"
 

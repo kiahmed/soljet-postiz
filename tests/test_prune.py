@@ -19,14 +19,14 @@ def test_upload_file_rejects_anything_else():
         assert prune.upload_file(bad) is None
 
 
-def test_sql_commits_only_on_apply_and_keeps_drafts_and_recurring():
+def test_sql_commits_only_on_apply_and_keeps_recurring():
     dry, real = prune.build_sql(14, False), prune.build_sql(14, True)
     assert "rollback;" in dry and "commit;" not in dry
     assert "commit;" in real and "rollback;" not in real
     assert "interval '14 days'" in real
     for t in ('"Sets"', '"Signatures"', "p.content"):
         assert t in real
-    assert '"intervalInDays" is null' in real and "state = 'DRAFT'" in real
+    assert '"intervalInDays" is null' in real and "DRAFT" not in real
 
 
 if __name__ == "__main__":
