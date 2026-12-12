@@ -314,6 +314,7 @@ services:
       context: .
       dockerfile: ops/scheduler/Dockerfile
     container_name: postiz-pruner
+    network_mode: none   # only ever talks to the docker socket
     restart: unless-stopped
     init: true
     environment:

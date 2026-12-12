@@ -9,8 +9,10 @@ not go below 14):
   - "Post" rows whose publishDate is past the cutoff (any state, soft-deleted
     included) plus their "Errors" / "Comments" / "TagsPosts" rows.
     Kept: live drafts, recurring posts (intervalInDays), anything scheduled.
-  - "Media" rows past the cutoff that no remaining post, channel avatar or
-    user/app picture still points at — and their files under /uploads.
+  - "Media" rows past the cutoff that no remaining post (image or inline
+    content), saved set, signature, channel avatar or user/app picture still
+    points at — and their files under /uploads. That includes media-library
+    uploads never attached to a post: they go after PRUNE_DAYS too.
 
 It only touches Postiz's local records; nothing is deleted on LinkedIn / X.
 The posted log (data/posted_log.sqlite) is the dedupe record and is NOT pruned.
@@ -36,7 +38,7 @@ UPLOAD_DIR = "/uploads"
 MIN_DAYS = 14
 
 # Only ever rm a path of this exact shape (what Postiz's local storage writes).
-_REL = re.compile(r"^\d{4}/\d{2}/\d{2}/[A-Za-z0-9._-]+$")
+_REL = re.compile(r"\d{4}/\d{2}/\d{2}/[A-Za-z0-9_-][A-Za-z0-9._-]*")
 
 
 def upload_file(url: str) -> str | None:
@@ -45,7 +47,7 @@ def upload_file(url: str) -> str | None:
     if not url or "/uploads/" not in url:
         return None
     rel = url.split("/uploads/", 1)[1].split("?", 1)[0]
-    if not _REL.match(rel) or ".." in rel:
+    if not _REL.fullmatch(rel) or ".." in rel:
         return None
     return f"{UPLOAD_DIR}/{rel}"
 
@@ -70,6 +72,9 @@ create temp table _m on commit drop as
     and not exists (select 1 from "Post" p
                     where p.image is not null
                       and (position(m.id in p.image) > 0 or position(m.path in p.image) > 0))
+    and not exists (select 1 from "Post" p where position(m.path in p.content) > 0)
+    and not exists (select 1 from "Sets" s where position(m.path in s.content) > 0)
+    and not exists (select 1 from "Signatures" g where position(m.path in g.content) > 0)
     and not exists (select 1 from "Integration" i where i.picture = m.path)
     and not exists (select 1 from "User" u where u."pictureId" = m.id)
     and not exists (select 1 from "OAuthApp" o where o."pictureId" = m.id)
