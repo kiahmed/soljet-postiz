@@ -203,7 +203,7 @@ company handle tags for the 2nd/3rd-order company, per-format UTM, kind-mix weig
 ---
 
 ## Reflex (`reflex`)
-(Full handoff: `../reflex-session-handoff.md`.)
+(Full handoff: `docs/reflex-session-handoff.md`.)
 - Confirm the first real post goes through end to end (Pub/Sub → poster → dedupe row → LinkedIn/X).
 - First Friday 16:30 ET weekly recap runs on the new dedupe store — preview with `make reflex-recap MODE=draft`.
 - Tidy `products/facades/reflex_tier.config`: `DATA_SOURCE_1_DB_URL_ENV="REFLEX_SUPABASE_DB_URL"` has no
