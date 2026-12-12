@@ -139,6 +139,9 @@ services:
       - discovery.type=single-node
       - ES_JAVA_OPTS=-Xms256m -Xmx256m
       - xpack.security.enabled=false
+      # Temporal never uses GeoIP; the downloader left a 60-80 MB temp copy in
+      # /tmp on every restart (no volume here, so it piled up in the container).
+      - ingest.geoip.downloader.enabled=false
     expose:
       - "9200"
     networks:
