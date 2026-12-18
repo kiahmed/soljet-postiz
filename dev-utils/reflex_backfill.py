@@ -190,6 +190,32 @@ def li_commentary(text: str, tags: list[str]) -> str:
     return f"{esc}\n\n{ht}" if ht else esc
 
 
+class LinkedInHTTPError(RuntimeError):
+    def __init__(self, msg: str, code: int):
+        super().__init__(msg)
+        self.code = code
+
+
+class PostOutcomeUnknown(RuntimeError):
+    """The create-post call may have published: never retry automatically."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: it would carry the bearer token elsewhere."""
+
+    def redirect_request(self, *a, **kw):  # noqa: ANN002, ANN003
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _is_linkedin_https(url: str) -> bool:
+    u = urllib.parse.urlparse(url)
+    host = (u.hostname or "").lower()
+    return u.scheme == "https" and (host == "linkedin.com" or host.endswith(".linkedin.com"))
+
+
 class LinkedIn:
     def __init__(self):
         self.iid = (os.getenv("POSTIZ_INTEGRATION_ID_LINKEDIN_REFLEX") or "").strip()
@@ -226,14 +252,17 @@ class LinkedIn:
         data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
         if data is not None:
             headers["Content-Type"] = ctype
+        if not _is_linkedin_https(url):
+            raise RuntimeError(f"refusing to send the token to {url.split('?')[0][:80]}")
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with _OPENER.open(req, timeout=60) as r:
                 txt = r.read().decode() or "{}"
-                return r.status, dict(r.headers), (json.loads(txt) if txt.strip().startswith("{") else {})
+                # r.headers stays an HTTPMessage: case-insensitive .get()
+                return r.status, r.headers, (json.loads(txt) if txt.strip().startswith("{") else {})
         except urllib.error.HTTPError as e:
-            raise RuntimeError(f"LinkedIn {method} {url.split('?')[0]} -> {e.code}: "
-                               f"{e.read().decode(errors='replace')[:300]}") from None
+            raise LinkedInHTTPError(f"LinkedIn {method} {url.split('?')[0]} -> {e.code}: "
+                                    f"{e.read().decode(errors='replace')[:300]}", e.code) from None
 
     def upload_image(self, png: bytes) -> str:
         _, _, j = self._call("POST", f"{LI_API}/images?action=initializeUpload",
@@ -245,6 +274,23 @@ class LinkedIn:
         return v["image"]
 
     def post(self, commentary: str, image_urn: str, alt: str) -> str:
+        """Create the post. A 4xx means LinkedIn rejected it (safe to retry);
+        anything else — 5xx, timeout, reset, a 2xx without an id — may have
+        published, so it raises PostOutcomeUnknown (no automatic retry)."""
+        try:
+            hdrs = self._post_call(commentary, image_urn, alt)
+        except LinkedInHTTPError as e:
+            if 400 <= e.code < 500:
+                raise
+            raise PostOutcomeUnknown(str(e)) from None
+        except Exception as e:  # noqa: BLE001
+            raise PostOutcomeUnknown(f"{type(e).__name__}: {str(e)[:200]}") from None
+        urn = hdrs.get("x-restli-id") or ""
+        if not urn:
+            raise PostOutcomeUnknown("post accepted but no x-restli-id returned")
+        return urn
+
+    def _post_call(self, commentary: str, image_urn: str, alt: str):
         _, hdrs, _ = self._call("POST", f"{LI_API}/posts", {
             "author": self.author,
             "commentary": commentary,
@@ -255,10 +301,7 @@ class LinkedIn:
             "lifecycleState": "PUBLISHED",
             "isReshareDisabledByAuthor": False,
         })
-        urn = hdrs.get("x-restli-id") or hdrs.get("X-RestLi-Id") or ""
-        if not urn:
-            raise RuntimeError("post created but no x-restli-id returned")
-        return urn
+        return hdrs
 
 
 # ---------------------------------------------------------------------- plan
@@ -387,6 +430,13 @@ def run_due(tier) -> int:
         it["attempts"] += 1
         try:
             publish_item(tier, it, idx, ReflexPostsDB(), LinkedIn(), plan)
+        except PostOutcomeUnknown as e:
+            it.update(status="error", attempts=MAX_ATTEMPTS,
+                      error=f"OUTCOME UNKNOWN, not retried — check the Reflex LinkedIn page: "
+                            f"{str(e)[:300]}")
+            _save(plan)
+            _log("post_outcome_unknown", item=it)
+            return 1
         except Exception as e:  # noqa: BLE001
             it.update(status="error", error=str(e)[:400])
             _save(plan)
