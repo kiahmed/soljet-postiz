@@ -21,8 +21,10 @@ Reflex poster ──publish──▶ topic facades.reflex-signal-posts   (Reflex
 
 | Channel | Text |
 |---|---|
-| X | `caption` as-is (Reflex fits it to 280 by X's counting) |
-| LinkedIn / others | `caption_text` + a hashtag paragraph |
+| X | `post_text` + tags on one tweet, fitted to 280; second ticker mention without `$` (X allows one cashtag per post) |
+| LinkedIn / others | `post_text` + a hashtag paragraph |
+
+`post_text` writes the wording from the row's numbers (see 2026-12-18 below).
 
 Tags are only trimmed from the end; `#Reflex #FacadesReflex` are always kept.
 
@@ -31,17 +33,81 @@ are in `products/facades/reflex_tier.config`:
 
 | Knob | Default | |
 |---|---|---|
-| `REFLEX_MIN_PREMIUM_GAIN_PCT` | 20 | Reflex's recorded `premium.gain_pct` (0DTE ATM contract, arming → SPY peak). Never computed here |
-| `REFLEX_MIN_MOVE_BPS` | 15 | only for posts whose `premium` is a `note` (pre-market arm, expired contract); blank = require a premium |
+| `REFLEX_MIN_PREMIUM_GAIN_PCT` | 20 | the grade's `premium.gain_pct` (ordered option, confirmation → best within 30 min). Never computed here |
+| `REFLEX_MIN_MOVE_BPS` | 15 | only for posts whose `premium` is a `note` (none left after 2026-12-18); blank = require a premium |
 | `REFLEX_DROUGHT_DAYS` | 3 | no post for this long (or ever) → bar drops to `REFLEX_DROUGHT_MIN_GAIN_PCT` 10 / `_MOVE_BPS` 10 |
-| `REFLEX_SHOW_PREMIUM` | true | "0DTE ATM call +27.9%", quoted as-is: in the tweet if it fits 280, else the reply; last line on LinkedIn. Never in the caption |
+| `REFLEX_SHOW_PREMIUM` | true | quote the option's premiums after its percentage: "(1.69 → 2.15)" |
 | `REFLEX_MAX_POSTS_PER_DAY` / `_WEEK` | 1 / 3 | ET day, ISO week; first qualifying moves win |
 | `REFLEX_MAX_AGE_MINUTES` | 180 | stale-message guard |
 | `REFLEX_CTA_URL` | blank (off) | subscribe link: X self-reply, LinkedIn last line |
 | `REFLEX_RECAP_SCHEDULE` | `30 16 * * 5` | weekly scorecard (Cloud Scheduler → `POST /recap`) |
 
 Skipped posts stay `posted=false` and are counted in the weekly scorecard: every
-Reflex post of the week, average move, the biggest one (with its image).
+Reflex post of the week, average move, the biggest one (with its image and
+ticker), the best option move as a whole percentage.
+
+## 2026-12-18: how a Reflex post is worded from now on
+
+From the Reflex owner, written by the Reflex engine session. This is the wording Reflex
+asks this side to produce; the code that writes the text (`bin/reflex_poster.py`) is
+this side's to change. Reflex supplies the image and the numbers and writes no text
+(`caption` and `caption_text` have been empty since 2026-10-01, so the table above is
+out of date on that point).
+
+**What changed upstream.** Every Reflex signal now has one grade: the gain of the
+ordered ticker's option from its premium at confirmation to its best within 30
+minutes. The post's numbers are that grade's numbers, and the ticker's move is measured
+at the same minute the option peaked:
+
+| Field in `public.best_signal_posts` | Meaning now |
+|---|---|
+| `symbol`, `direction` | the ticker that was ordered (SPY, QQQ, SMH, XLE, …) and the side. Not always SPY |
+| `premium.type`, `premium.contract` | `call` / `put`, the contract |
+| `premium.entry_premium`, `premium.peak_premium` | the option's premium at confirmation and at its best within 30 minutes |
+| `premium.gain_pct` | the move between the two, in percent. Can be 0 or negative on an old row |
+| `premium.grade` | A (≥ +40%), B (≥ +15%), C (≥ +5%), D (below). New posts are made only for A and B |
+| `entry_price`, `peak_price`, `move_bps`, `move_usd` | the ticker's price at confirmation and at the minute the option peaked; the move in the called direction |
+| `minutes_to_peak`, `peak_at` | confirmation to the option's peak |
+
+`premium.source` and `premium.resolution` are Reflex's own bookkeeping. **Never say or
+imply in public whether a figure is measured or estimated**, and do not filter on it
+(the recap's "recorded only, never estimated" rule no longer applies: every `premium`
+block is the grade).
+
+**The text of a post.**
+
+1. Name the ticker from `symbol`, not a fixed `$SPY`, and the side as "puts" / "calls".
+2. State the option's move as a whole percentage with the minutes:
+   "the option moved +27% within 15 minutes" (`premium.gain_pct` rounded, `minutes_to_peak` rounded).
+3. The option's premiums may be quoted next to it: "1.69 → 2.15"
+   (`premium.entry_premium` → `premium.peak_premium`).
+4. The ticker's move in basis points stays, from `move_bps`: "$QQQ dropped 13 bps".
+5. No "0DTE ATM" wording: the contract is the one that was ordered, not always a
+   same-day at-the-money one.
+
+Example (post 84, 2026-12-17):
+
+> 🔴 Reflex read a headline bearish and flagged $QQQ puts. The option moved +27%
+> within 15 minutes (1.69 → 2.15); $QQQ dropped 13 bps.
+
+A line pointing to the public track record page may be added later; the owner will give
+the URL and the word. Not now.
+
+**The image** is made by Reflex and needs nothing here. From the same date it carries
+the Reflex logo as the public app shows it, the option's percentage in a green tag
+(red when negative) with its premiums beside it, and the ticker's move at the option's
+peak.
+
+**Past posts.** The numbers above were corrected on the existing rows (ids 2–84) on
+2026-12-18, 08:59 ET, on the owner's decision, so that a re-render or a re-read gives
+the grade's figures: every `premium` block, and the ticker's numbers on the 49 rows whose
+grade has a ticker price at the option's peak. Nothing is to be recreated or reposted
+for them; `posted`, the Pub/Sub columns and the images were not touched. The three rows
+that held only a `premium.note` now hold a full block.
+
+**For this side to decide with the owner:** `REFLEX_MIN_PREMIUM_GAIN_PCT` is 20 while
+Reflex makes a post from +15% (grade B); and the weekly scorecard reads the same rows,
+so its "best contract" and average figures follow the corrected numbers.
 
 ## Pieces
 

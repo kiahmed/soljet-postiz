@@ -20,9 +20,9 @@ Event shape (Pub/Sub message attributes, body is empty):
     created_at, news_id, episode_id, provider
 
 The post lives in news-reactor's Supabase (NOT EdgeLane's) — see
-src/lib/sources/reflex_posts.py. Per channel:
-    X          `caption` as-is (Reflex fits it to 280 by X's counting)
-    others     `caption_text` + a hashtag paragraph
+src/lib/sources/reflex_posts.py. Reflex writes no text (caption/caption_text
+are empty since 2026-10-01): post_text() words every post from the row's
+graded numbers (docs/reflex_integration.md, "2026-12-18"), then tags.
 Tags are only ever trimmed from the END, and #Reflex #FacadesReflex are kept.
 
 Modes:
@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import math
 import os
 import re
 import sys
@@ -208,42 +209,92 @@ def _ts(v) -> datetime | None:
         return None
 
 
-TIMING = ("as soon as it hit", "the moment the news came out", "right as the news broke")
+def _num(v) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
 
-def post_text(row: dict) -> str:
-    """Our wording, built from Reflex's raw fields — Reflex's caption is not
-    used. No headline quote (the card shows it), no seconds count. e.g.
-    "🟢 On Sep 28, Reflex read a headline bullish as soon as it hit. $SPY then
-    ran +42 bps ($3.22/share) in 10 min." Same ET day -> "Today"."""
-    bear = str(row.get("direction") or "").lower().startswith("bear")
-    armed = _ts(row.get("armed_at"))
-    if armed and armed.astimezone(ET).date() == datetime.now(ET).date():
-        day = "Today"
-    elif armed:
-        day = f"On {armed.astimezone(ET):%b} {armed.astimezone(ET).day}"
-    else:
-        day = "Recently"
-    try:
-        timing = TIMING[int(row.get("id") or 0) % len(TIMING)]
-    except (TypeError, ValueError):
-        timing = TIMING[0]
-    try:
-        bps = f"{float(row.get('move_bps')):.0f}"
-    except (TypeError, ValueError):
-        bps = "?"
-    usd = ""
-    try:
-        usd = f" (${float(row.get('move_usd')):.2f}/share)"
-    except (TypeError, ValueError):
-        pass
-    try:
-        mins = f" in {max(1, round(float(row.get('minutes_to_peak'))))} min"
-    except (TypeError, ValueError):
-        mins = ""
-    verb = f"dropped {bps} bps" if bear else f"ran +{bps} bps"
-    return (f"{'🔴' if bear else '🟢'} {day}, Reflex read a headline "
-            f"{'bearish' if bear else 'bullish'} {timing}. $SPY then {verb}{usd}{mins}.")
+def _whole(x: float) -> int:
+    """Round half away from zero (27.5 -> 28, never banker's 28/26)."""
+    n = int(math.floor(abs(x) + 0.5))
+    return -n if x < 0 else n
+
+
+def _premium(row: dict) -> dict:
+    p = row.get("premium")
+    return p if isinstance(p, dict) else {}
+
+
+def _bearish(row: dict) -> bool:
+    return str(row.get("direction") or "").lower().startswith("bear")
+
+
+def _symbol(row: dict) -> str:
+    """The ticker that was ordered (SPY, QQQ, SMH, XLE, …) — not always SPY."""
+    return re.sub(r"[^A-Z0-9.]", "", str(row.get("symbol") or "").upper())[:10] or "SPY"
+
+
+def _cashtag(sym: str) -> str:
+    return f"${sym}" if re.fullmatch(r"[A-Z]{1,6}", sym) else sym
+
+
+def _side(row: dict) -> str:
+    """"puts" / "calls" from premium.type, else from the called direction."""
+    kind = str(_premium(row).get("type") or "").lower()
+    if kind in ("put", "call"):
+        return kind + "s"
+    return "puts" if _bearish(row) else "calls"
+
+
+def _figures(tier, row: dict, ticker: str) -> list[str]:
+    """The grade's numbers as clauses, e.g. ["The option moved +27% within 15
+    minutes (1.69 → 2.15)", "$QQQ dropped 13 bps"]. premium.gain_pct and
+    minutes_to_peak rounded to whole numbers; the premiums (entry -> peak) only
+    while REFLEX_SHOW_PREMIUM is on. Never says whether a figure is measured or
+    estimated (premium.source / .resolution are Reflex's bookkeeping)."""
+    out = []
+    p = _premium(row)
+    gain = _num(p.get("gain_pct"))
+    if gain is not None:
+        g = _whole(gain)
+        clause = f"The option moved {'+' if g >= 0 else ''}{g}%"
+        mins = _num(row.get("minutes_to_peak"))
+        if mins is not None:
+            m = max(1, _whole(mins))
+            clause += f" within {m} minute{'s' if m != 1 else ''}"
+        entry, peak = _num(p.get("entry_premium")), _num(p.get("peak_premium"))
+        show = str(tier.raw.get("REFLEX_SHOW_PREMIUM") or "true").lower() == "true"
+        if show and entry is not None and peak is not None:
+            clause += f" ({entry:.2f} → {peak:.2f})"
+        out.append(clause)
+    bps = _num(row.get("move_bps"))
+    if bps is not None:
+        n = _whole(bps)          # in the called direction: >0 = went the called way
+        if n == 0:
+            out.append(f"{ticker} was flat")
+        else:
+            down = _bearish(row) == (n > 0)
+            out.append(f"{ticker} {'dropped' if down else 'rose'} {abs(n)} bps")
+    return out
+
+
+def post_text(tier, row: dict, *, one_cashtag: bool = False) -> str:
+    """Our wording from Reflex's graded numbers (owner's spec, 2026-12-18):
+    "🔴 Reflex read a headline bearish and flagged $QQQ puts. The option moved
+    +27% within 15 minutes (1.69 → 2.15); $QQQ dropped 13 bps."
+    one_cashtag (X): the second ticker mention is plain "QQQ" — X rejects a
+    post with more than one cashtag. No "0DTE ATM" wording: the contract is
+    whatever was ordered."""
+    bear = _bearish(row)
+    sym = _symbol(row)
+    tag = _cashtag(sym)
+    lead = (f"{'🔴' if bear else '🟢'} Reflex read a headline "
+            f"{'bearish' if bear else 'bullish'} and flagged {tag} {_side(row)}.")
+    figs = _figures(tier, row, sym if one_cashtag else tag)
+    return f"{lead} {'; '.join(figs)}." if figs else lead
 
 
 def post_tags(tier, row: dict) -> list[str]:
@@ -274,7 +325,7 @@ def hook_line(tier, row: dict) -> str | None:
 def compose_for_channel(tier, label: str, row: dict) -> str:
     """Body = our wording (post_text) + tags. Reflex supplies the raw fields;
     the wording rules live here. Tag trimming to fit is with_cta's job."""
-    text = post_text(row)
+    text = post_text(tier, row, one_cashtag=label.upper() == "X")
     max_tags = _int_knob(tier, f"REFLEX_MAX_HASHTAGS_{label.upper()}")
     tags = trim_tags(post_tags(tier, row), max_tags=max_tags)
     if label.upper() == "X":
@@ -282,33 +333,22 @@ def compose_for_channel(tier, label: str, row: dict) -> str:
     return f"{text}\n\n{' '.join(tags)}" if tags else text
 
 
-def alt_text(row: dict) -> str:
-    """Alt text from the row's facts, e.g. "Chart: SPY rose 42 bps in 10 minutes
-    after the headline '…'. Left: …". X caps alt at 1000 chars."""
-    bearish = str(row.get("direction") or "").lower().startswith("bear")
-    verb = "fell" if bearish else "rose"
-    try:
-        bps = f"{float(row.get('move_bps')):.0f}"
-    except (TypeError, ValueError):
-        bps = "?"
-    try:
-        mins = max(1, round(float(row.get("minutes_to_peak"))))
-    except (TypeError, ValueError):
-        mins = None
-    span = f" in {mins} minute{'s' if mins != 1 else ''}" if mins else ""
-    usd = ""
-    try:
-        usd = f" (${float(row.get('move_usd')):.2f} per share)"
-    except (TypeError, ValueError):
-        pass
+def alt_text(tier, row: dict) -> str:
+    """Alt text from the row's facts, e.g. "Reflex signal card: QQQ puts after
+    the headline '…'. The option moved +27% within 15 minutes (1.69 → 2.15);
+    QQQ dropped 13 bps." X caps alt at 1000 chars."""
+    sym = _symbol(row)
+    figs = _figures(tier, row, sym)
     head = " ".join(str(row.get("headline") or "").split())
-    tail = (". Left: Reflex's signal card. Right: SPY 1-minute candles "
-            "with entry and peak marked.")
-    lead = f"Chart: SPY {verb} {bps} bps{usd}{span} after the headline '"
-    room = 1000 - len(lead) - len("'") - len(tail)
+    lead = f"Reflex signal card: {sym} {_side(row)}"
+    if not head:
+        return f"{lead}. {'; '.join(figs)}." if figs else f"{lead}."
+    lead += " after the headline '"
+    tail = f"'. {'; '.join(figs)}." if figs else "'."
+    room = 1000 - len(lead) - len(tail)
     if len(head) > room:
         head = head[:max(0, room - 1)].rstrip() + "…"
-    return f"{lead}{head}'{tail}"
+    return f"{lead}{head}{tail}"
 
 
 def _write_png(event_id: str, png: bytes | None) -> Path | None:
@@ -332,30 +372,17 @@ def _float_knob(tier, key: str) -> float:
 # out, and only a few a week. Everything else stays posted=false in Reflex's
 # table and feeds the weekly scorecard (run_recap).
 def premium_gain(row: dict) -> tuple[str, float] | None:
-    """(type, gain_pct) from Reflex's recorded `premium` — the 0DTE ATM
-    contract's last trade at arming vs at SPY's peak (bottom, if bearish).
-    None when the row carries a `note` instead (armed pre-market, contract
-    expired, no trades). Never computed or estimated here — Reflex's rule."""
-    p = row.get("premium")
-    if not isinstance(p, dict) or p.get("note") or p.get("gain_pct") is None:
+    """(type, gain_pct) from Reflex's `premium` block — the signal's grade: the
+    ordered option's premium at confirmation vs its best within 30 minutes.
+    Never computed here, and never filtered on premium.source. None when the
+    row carries only a `note` (none left since the 2026-12-18 correction)."""
+    p = _premium(row)
+    if p.get("note") and p.get("gain_pct") is None:
         return None
-    try:
-        return str(p.get("type") or "call"), float(p["gain_pct"])
-    except (TypeError, ValueError):
+    gain = _num(p.get("gain_pct"))
+    if gain is None:
         return None
-
-
-def premium_line(tier, row: dict) -> str | None:
-    """"0DTE ATM call +27.9%" — gain_pct quoted as-is. Not part of Reflex's
-    caption, so it rides alongside it (see with_cta)."""
-    if str(tier.raw.get("REFLEX_SHOW_PREMIUM") or "true").lower() != "true":
-        return None
-    pg = premium_gain(row)
-    if not pg:
-        return None
-    kind, gain = pg
-    raw = (row.get("premium") or {}).get("gain_pct")
-    return f"0DTE ATM {kind} {'+' if gain >= 0 else ''}{raw}%"
+    return str(p.get("type") or "call"), gain
 
 
 def in_drought(tier, last_post: datetime | None) -> bool:
@@ -370,9 +397,8 @@ def in_drought(tier, last_post: datetime | None) -> bool:
 
 def quality_gate(tier, row: dict, *, drought: bool = False) -> str | None:
     """None if the row is big enough to post, else the reason it isn't.
-    Uses Reflex's recorded premium.gain_pct when the post has one; a post with
-    only a premium `note` (pre-market arm, expired contract) falls back to the
-    SPY move in bps — blank REFLEX_MIN_MOVE_BPS to require a premium.
+    Uses the grade's premium.gain_pct when the post has one; a post with
+    only a premium `note` falls back to the ticker's move in bps — blank REFLEX_MIN_MOVE_BPS to require a premium.
     In a drought the REFLEX_DROUGHT_* floors apply instead."""
     sfx = "DROUGHT_MIN" if drought else "MIN"
     gain_knob = "REFLEX_DROUGHT_MIN_GAIN_PCT" if drought else "REFLEX_MIN_PREMIUM_GAIN_PCT"
@@ -380,7 +406,7 @@ def quality_gate(tier, row: dict, *, drought: bool = False) -> str | None:
     pg = premium_gain(row)
     if min_gain and pg:
         return None if pg[1] >= min_gain else \
-            f"0DTE {pg[0]} {pg[1]:g}% < {min_gain:g}% ({gain_knob})"
+            f"option ({pg[0]}) {pg[1]:g}% < {min_gain:g}% ({gain_knob})"
     bps_knob = f"REFLEX_{sfx}_MOVE_BPS"
     min_bps = _float_knob(tier, bps_knob)
     if min_gain and not min_bps and not pg:
@@ -404,42 +430,37 @@ def cap_reason(tier, dedupe: Dedupe) -> str | None:
     return None
 
 
-def with_cta(tier, label: str, text: str, extra: str | None = None,
-             hook: str | None = None) -> list[str]:
-    """Post parts: body, then `extra` (premium line), then `hook` on its own
-    line, then the subscribe link. X: the link goes in a self-reply and the
-    first tweet ends with the sign-up pointer; to fit 280 the premium line
-    moves to the reply, then non-brand tags drop from the end, then the
-    wording is shortened. Other channels: each a paragraph, link last.
+def with_cta(tier, label: str, text: str, hook: str | None = None) -> list[str]:
+    """Post parts: body, then `hook` on its own line, then the subscribe link.
+    X: the link goes in a self-reply and the first tweet ends with the sign-up
+    pointer; to fit 280 non-brand tags drop from the end, then the wording is
+    shortened. Other channels: each a paragraph, link last.
     The link is off while REFLEX_CTA_URL is blank."""
     url = tag_links(tier, label, (tier.raw.get("REFLEX_CTA_URL") or "").strip(),
                     content="move")
     cta = ((tier.raw.get("REFLEX_CTA_TEXT") or "Live Reflex calls, as they fire: {url}")
            .format(url=url) if url else None)
     if label.upper() != "X":
-        return ["\n\n".join(x for x in (text, extra, hook, cta) if x)]
+        return ["\n\n".join(x for x in (text, hook, cta) if x)]
     pointer = (tier.raw.get("REFLEX_X_CTA_POINTER") or "Sign up link below ↓") if cta else None
 
-    def assemble(body, ex):
-        return "\n".join(x for x in (body, ex, hook, pointer) if x)
+    def assemble(body):
+        return "\n".join(x for x in (body, hook, pointer) if x)
 
-    body, ex, reply = text, extra, []
-    if ex and x_len(assemble(body, ex)) > 280:
-        reply.append(ex)
-        ex = None
-    while x_len(assemble(body, ex)) > 280:
+    body, reply = text, []
+    while x_len(assemble(body)) > 280:
         m = re.search(r"\s(#\w+)$", body)
         if not m or _is_brand(m.group(1)):
             break
         body = body[:m.start()]
-    over = x_len(assemble(body, ex)) - 280
+    over = x_len(assemble(body)) - 280
     if over > 0:
         m = re.search(r"(\s#\w+)+$", body)
         words, tags = (body[:m.start()], body[m.start():]) if m else (body, "")
         body = _truncate(words, x_len(words) - over, x_len) + tags
     if cta:
         reply.append(cta)
-    main = assemble(body, ex)
+    main = assemble(body)
     return [main, "\n".join(reply)] if reply else [main]
 
 
@@ -451,21 +472,25 @@ def compose_recap(tier, rows: list[dict]) -> str | None:
     """The scorecard text from every post Reflex made this week (posted or
     not — it's the volume that sells the subscription, not the single call).
     Reflex only stores confirmed moves, so this counts calls that paid, never
-    a win rate. None when there are too few to be worth a post."""
+    a win rate. None when there are too few to be worth a post. The figures
+    are the grade's (corrected on past rows 2026-12-18); tickers vary."""
     moves = [float(r["move_bps"]) for r in rows if r.get("move_bps") is not None]
     if len(moves) < max(1, _int_knob(tier, "REFLEX_RECAP_MIN_POSTS")) or not moves:
         return None
     best = rows[0]                                  # since() sorts by move_bps desc
     avg = sum(moves) / len(moves)
-    gains = [g[1] for g in map(premium_gain, rows) if g]   # recorded only, never estimated
-    extra = f" Best 0DTE ATM contract: +{max(gains):g}%." if gains else ""
+    gains = [g[1] for g in map(premium_gain, rows) if g]
+    best_gain = _whole(max(gains)) if gains else None
+    extra = (f" Best option move: {'+' if best_gain >= 0 else ''}{best_gain}%."
+             if best_gain is not None else "")
     head = " ".join(str(best.get("headline") or "").split())
     tags = " ".join(RECAP_TAGS)
 
     def build(h: str) -> str:
-        return (f"📊 Reflex this week: {len(moves)} SPY move{'s' if len(moves) != 1 else ''} "
+        return (f"📊 Reflex this week: {len(moves)} move{'s' if len(moves) != 1 else ''} "
                 f"called off the headlines, avg {avg:.0f} bps in the called direction. "
-                f"Biggest: {float(best['move_bps']):.0f} bps after “{h}”.{extra} "
+                f"Biggest: {_whole(float(best['move_bps']))} bps on {_symbol(best)} "
+                f"after “{h}”.{extra} "
                 f"Subscribers got every call live. {tags}")
 
     if x_len(build(head)) > 280:
@@ -548,9 +573,9 @@ def process_event(raw_evt: dict, *, tier, dedupe: Dedupe, db: ReflexPostsDB | No
         result.update(status="dry-run", media=str(png) if png else None,
                       drought=drought,
                       would_skip=quality_gate(tier, row, drought=drought) or capped,
-                      alt=alt_text(row),
+                      alt=alt_text(tier, row),
                       rendered={lbl: with_cta(tier, lbl, compose_for_channel(tier, lbl, row),
-                                               premium_line(tier, row), hook_line(tier, row))
+                                               hook_line(tier, row))
                                 for lbl in preview},
                       x_len=x_len(compose_for_channel(tier, "X", row)))
         return result
@@ -571,9 +596,10 @@ def process_event(raw_evt: dict, *, tier, dedupe: Dedupe, db: ReflexPostsDB | No
                 result["reason"] = gated
                 return result
             result.update(_publish(
-                tier, iids, source_id=event_id, png=row.get("image_png"), alt=alt_text(row),
+                tier, iids, source_id=event_id, png=row.get("image_png"),
+                alt=alt_text(tier, row),
                 text_for=lambda lbl: compose_for_channel(tier, lbl, row),
-                extra=premium_line(tier, row), hook=hook_line(tier, row), mode=mode))
+                hook=hook_line(tier, row), mode=mode))
             if result["status"] == "posted":
                 dedupe_meta = {"post_id": post_id, "mode": mode}
                 if mode == "draft":
@@ -596,7 +622,7 @@ def process_event(raw_evt: dict, *, tier, dedupe: Dedupe, db: ReflexPostsDB | No
 
 def _publish(tier, iids: list[str], *, source_id: str, png: bytes | None, alt: str,
              text_for, mode: str, source_type: str = "reflex_post",
-             extra: str | None = None, hook: str | None = None) -> dict:
+             hook: str | None = None) -> dict:
     """Upload the image once, then post text_for(label) (+ CTA) per channel."""
     event_id = source_id
     png = _write_png(source_id, png)
@@ -617,7 +643,7 @@ def _publish(tier, iids: list[str], *, source_id: str, png: bytes | None, alt: s
     texts = {}
     for iid in iids:
         lbl = channel_label(tier, iid)
-        parts = with_cta(tier, lbl, text_for(lbl), extra, hook)
+        parts = with_cta(tier, lbl, text_for(lbl), hook)
         texts[lbl] = "\n\n".join(parts)
         try:
             resp = client.create_post(parts=parts, integration_ids=[iid],
@@ -666,7 +692,7 @@ def run_recap(tier, dedupe: Dedupe, *, db: ReflexPostsDB | None = None,
     if not text:
         result["reason"] = f"only {len(rows)} post(s) this week (REFLEX_RECAP_MIN_POSTS)"
         return result
-    alt = alt_text(best) if best else ""
+    alt = alt_text(tier, best) if best else ""
     iids = integration_ids_for(tier)
     if dry_run:
         png = _write_png(key, (best or {}).get("image_png"))
