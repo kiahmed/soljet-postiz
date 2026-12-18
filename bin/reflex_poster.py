@@ -93,7 +93,7 @@ class Dedupe:
     Supabase store (src/lib/poster_dedupe.py), local JSON in dev. The DB's own
     `posted` flag + row lock is the second guard; this one also covers a post
     that went out but whose `posted` write failed. Also keeps the per-ET-period
-    post counters and the last-post time (drought rule)."""
+    weekly recap's once-per-week key."""
 
     def __init__(self, tier=None):
         self.store = DedupeStore("reflex")
@@ -104,25 +104,13 @@ class Dedupe:
     def mark(self, k: str, meta: dict) -> None:
         self.store.mark(k, meta)
 
-    # ---- published-post counters (REFLEX_MAX_POSTS_PER_DAY / _WEEK) -------
-    # Keys are ET calendar periods: "day:2026-09-30", "week:2026-W40" (ISO
-    # week, Mon-Sun). Only signal posts count — the weekly recap doesn't.
+    # ET calendar periods: "day:2026-09-30", "week:2026-W40" (ISO week,
+    # Mon-Sun) — the weekly recap's once-per-week key.
     @staticmethod
     def periods() -> dict[str, str]:
         now = datetime.now(ET)
         y, w, _ = now.isocalendar()
         return {"day": f"day:{now:%Y-%m-%d}", "week": f"week:{y}-W{w:02d}"}
-
-    def count(self, key: str) -> int:
-        return self.store.count(key)
-
-    def last_post_at(self) -> datetime | None:
-        """When the last signal post was published (drought rule)."""
-        return self.store.marker("last_post")
-
-    def bump(self) -> None:
-        self.store.incr(list(self.periods().values()))
-        self.store.set_marker("last_post", datetime.now(timezone.utc))
 
 
 # ------------------------------------------------------------------- event I/O
@@ -360,17 +348,9 @@ def _write_png(event_id: str, png: bytes | None) -> Path | None:
     return p
 
 
-def _float_knob(tier, key: str) -> float:
-    try:
-        return float(tier.raw.get(key) or 0)
-    except ValueError:
-        return 0.0
-
-
 # ------------------------------------------------------------ promo gating
-# These posts are a promo teaser, not the product: only the standout moves go
-# out, and only a few a week. Everything else stays posted=false in Reflex's
-# table and feeds the weekly scorecard (run_recap).
+# Only the grades in REFLEX_POST_GRADES go out (no cap). Everything else stays
+# posted=false in Reflex's table and feeds the weekly scorecard (run_recap).
 def premium_gain(row: dict) -> tuple[str, float] | None:
     """(type, gain_pct) from Reflex's `premium` block — the signal's grade: the
     ordered option's premium at confirmation vs its best within 30 minutes.
@@ -385,48 +365,25 @@ def premium_gain(row: dict) -> tuple[str, float] | None:
     return str(p.get("type") or "call"), gain
 
 
-def in_drought(tier, last_post: datetime | None) -> bool:
-    """True when nothing has posted for REFLEX_DROUGHT_DAYS (or ever) — the
-    bar then drops so the account doesn't go quiet. 0/blank disables."""
-    days = _float_knob(tier, "REFLEX_DROUGHT_DAYS")
-    if not days:
-        return False
-    return last_post is None or \
-        datetime.now(timezone.utc) - last_post >= timedelta(days=days)
+DEFAULT_GRADES = "A,B"
 
 
-def quality_gate(tier, row: dict, *, drought: bool = False) -> str | None:
-    """None if the row is big enough to post, else the reason it isn't.
-    Uses the grade's premium.gain_pct when the post has one; a post with
-    only a premium `note` falls back to the ticker's move in bps — blank REFLEX_MIN_MOVE_BPS to require a premium.
-    In a drought the REFLEX_DROUGHT_* floors apply instead."""
-    sfx = "DROUGHT_MIN" if drought else "MIN"
-    gain_knob = "REFLEX_DROUGHT_MIN_GAIN_PCT" if drought else "REFLEX_MIN_PREMIUM_GAIN_PCT"
-    min_gain = _float_knob(tier, gain_knob)
-    pg = premium_gain(row)
-    if min_gain and pg:
-        return None if pg[1] >= min_gain else \
-            f"option ({pg[0]}) {pg[1]:g}% < {min_gain:g}% ({gain_knob})"
-    bps_knob = f"REFLEX_{sfx}_MOVE_BPS"
-    min_bps = _float_knob(tier, bps_knob)
-    if min_gain and not min_bps and not pg:
-        return f"no recorded premium and {bps_knob} is blank"
-    bps = float(row.get("move_bps") or 0)
-    if min_bps and bps < min_bps:
-        return f"move {bps:.1f} bps < {min_bps:g} bps ({bps_knob})"
-    return None
+def post_grades(tier) -> set[str]:
+    """REFLEX_POST_GRADES, e.g. "A,B" (any of A B C D). Blank = A,B."""
+    raw = tier.raw.get("REFLEX_POST_GRADES") or DEFAULT_GRADES
+    return {g.strip().upper() for g in re.split(r"[,\s]+", raw) if g.strip()}
 
 
-def cap_reason(tier, dedupe: Dedupe) -> str | None:
-    """None if under both caps, else which cap is full. ET calendar day and
-    ISO week (Mon-Sun); only published signal posts count."""
-    periods = dedupe.periods()
-    for per, knob in (("day", "REFLEX_MAX_POSTS_PER_DAY"), ("week", "REFLEX_MAX_POSTS_PER_WEEK")):
-        cap = _int_knob(tier, knob)
-        if cap:
-            n = dedupe.count(periods[per])
-            if n >= cap:
-                return f"{per} cap: {n}/{cap} already posted ({knob})"
+def quality_gate(tier, row: dict) -> str | None:
+    """None if the row's grade (premium.grade, set by Reflex: A >= +40%,
+    B >= +15%, C >= +5%, D below) is in REFLEX_POST_GRADES, else the reason
+    it isn't. Never filtered on premium.source."""
+    grade = str(_premium(row).get("grade") or "").strip().upper()
+    allowed = post_grades(tier)
+    if not grade:
+        return "no premium.grade on the row"
+    if grade not in allowed:
+        return f"grade {grade} not in REFLEX_POST_GRADES {','.join(sorted(allowed))}"
     return None
 
 
@@ -540,14 +497,6 @@ def process_event(raw_evt: dict, *, tier, dedupe: Dedupe, db: ReflexPostsDB | No
         result["status"] = "duplicate"
         return result
 
-    capped = cap_reason(tier, dedupe)
-    drought = in_drought(tier, dedupe.last_post_at())
-    if drought:
-        result["drought"] = True
-    if capped and not dry_run:
-        result["reason"] = capped
-        return result
-
     db = db or ReflexPostsDB(table=tier.raw.get("DATA_SOURCE_1_TABLE") or "public.best_signal_posts")
     if not db.enabled:
         result["status"] = "error"
@@ -571,8 +520,8 @@ def process_event(raw_evt: dict, *, tier, dedupe: Dedupe, db: ReflexPostsDB | No
         # Preview both standard channels even before any account is connected.
         preview = labels or ["X", "LinkedIn"]
         result.update(status="dry-run", media=str(png) if png else None,
-                      drought=drought,
-                      would_skip=quality_gate(tier, row, drought=drought) or capped,
+                      grade=_premium(row).get("grade"),
+                      would_skip=quality_gate(tier, row),
                       alt=alt_text(tier, row),
                       rendered={lbl: with_cta(tier, lbl, compose_for_channel(tier, lbl, row),
                                                hook_line(tier, row))
@@ -590,7 +539,7 @@ def process_event(raw_evt: dict, *, tier, dedupe: Dedupe, db: ReflexPostsDB | No
             if not row:
                 result["reason"] = "no unposted row (already posted, missing, or held by another worker)"
                 return result
-            gated = quality_gate(tier, row, drought=drought)
+            gated = quality_gate(tier, row)
             if gated:
                 # Stays posted=false: the weekly recap still counts it.
                 result["reason"] = gated
@@ -608,7 +557,6 @@ def process_event(raw_evt: dict, *, tier, dedupe: Dedupe, db: ReflexPostsDB | No
                     _log("draft_row_left_unposted", event_id=event_id)
                 else:
                     dedupe.mark(event_id, dedupe_meta)
-                    dedupe.bump()
                     mark_posted()
                     _log("row_marked_posted", event_id=event_id, post_id=post_id)
     except Exception as e:  # noqa: BLE001

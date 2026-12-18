@@ -28,16 +28,13 @@ Reflex poster ──publish──▶ topic facades.reflex-signal-posts   (Reflex
 
 Tags are only trimmed from the end; `#Reflex #FacadesReflex` are always kept.
 
-**Promo gating.** Public posts are a teaser for subscribers, not the feed. Knobs
-are in `products/facades/reflex_tier.config`:
+**Which posts go out.** By grade; no daily/weekly cap (2026-12-18). Knobs are in
+`products/facades/reflex_tier.config`:
 
 | Knob | Default | |
 |---|---|---|
-| `REFLEX_MIN_PREMIUM_GAIN_PCT` | 20 | the grade's `premium.gain_pct` (ordered option, confirmation → best within 30 min). Never computed here |
-| `REFLEX_MIN_MOVE_BPS` | 15 | only for posts whose `premium` is a `note` (none left after 2026-12-18); blank = require a premium |
-| `REFLEX_DROUGHT_DAYS` | 3 | no post for this long (or ever) → bar drops to `REFLEX_DROUGHT_MIN_GAIN_PCT` 10 / `_MOVE_BPS` 10 |
+| `REFLEX_POST_GRADES` | A,B | grades that post (`premium.grade`; any of A B C D). Blank = A,B |
 | `REFLEX_SHOW_PREMIUM` | true | quote the option's premiums after its percentage: "(1.69 → 2.15)" |
-| `REFLEX_MAX_POSTS_PER_DAY` / `_WEEK` | 1 / 3 | ET day, ISO week; first qualifying moves win |
 | `REFLEX_MAX_AGE_MINUTES` | 180 | stale-message guard |
 | `REFLEX_CTA_URL` | blank (off) | subscribe link: X self-reply, LinkedIn last line |
 | `REFLEX_RECAP_SCHEDULE` | `30 16 * * 5` | weekly scorecard (Cloud Scheduler → `POST /recap`) |
@@ -105,9 +102,10 @@ grade has a ticker price at the option's peak. Nothing is to be recreated or rep
 for them; `posted`, the Pub/Sub columns and the images were not touched. The three rows
 that held only a `premium.note` now hold a full block.
 
-**For this side to decide with the owner:** `REFLEX_MIN_PREMIUM_GAIN_PCT` is 20 while
-Reflex makes a post from +15% (grade B); and the weekly scorecard reads the same rows,
-so its "best contract" and average figures follow the corrected numbers.
+**For this side to decide with the owner:** ~~`REFLEX_MIN_PREMIUM_GAIN_PCT` is 20 while
+Reflex makes a post from +15% (grade B)~~ — decided 2026-12-18: the poster now posts
+by grade (`REFLEX_POST_GRADES="A,B"`), with no daily/weekly cap. The weekly scorecard
+reads the same rows, so its "best option" and average figures follow the corrected numbers.
 
 ## Pieces
 
