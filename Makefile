@@ -1,7 +1,7 @@
 # Postiz operator targets. Thin wrappers over the existing *.sh scripts,
 # docker-compose, and the daily poster (bin/daily.py). Run `make` for the list.
 .DEFAULT_GOAL := help
-.PHONY: help venv postiz-export postiz-import postiz-uploads deploy status update down clean clean-stopped clean-deep logs \
+.PHONY: reflex-backfill-preview reflex-backfill-up reflex-backfill-status reflex-backfill-logs reflex-backfill-down help venv postiz-export postiz-import postiz-uploads deploy status update down clean clean-stopped clean-deep logs \
         ps restart heal heal-check check post post-preview regenerate insights-post manual-queue post-status ga-weekly \
         social-status social-cache social-cache-list social-cache-clean social-cache-update \
         scheduler-up scheduler-down scheduler-restart scheduler-logs scheduler-run scheduler-show \
@@ -224,6 +224,25 @@ reflex-recap:       ## Post the weekly scorecard now (Cloud Scheduler does it Fr
 
 reflex-deploy:      ## Provision Reflex's Cloud Run + Pub/Sub + recap job on GCP (DRY=1 to print) [PART=--sa-only|--poster-only|--pubsub-only|--recap-only|--sub-local]
 	@DRY=$(DRY) ./ops/reflex/deploy.sh reflex $(PART)
+
+# ---- Reflex backfill (one-off, 2026-12-18): unposted A/B signals -> LinkedIn --
+# A recap, then 6 posts/day (07:00-09:00 ET; day 1 starts now), straight to the
+# LinkedIn API. dev-utils/reflex_backfill.py; state in data/reflex_backfill/.
+reflex-backfill-preview: ## Print the backfill schedule + every post text (posts nothing)
+	@$(PYTHON) dev-utils/reflex_backfill.py --preview
+
+reflex-backfill-up:  ## Plan the backfill (once) and install its 5-min cron tick
+	@$(PYTHON) dev-utils/reflex_backfill.py --plan
+	@$(PYTHON) dev-utils/reflex_backfill.py --cron-install
+
+reflex-backfill-status: ## Show the backfill schedule, what's posted, cron on/off
+	@$(PYTHON) dev-utils/reflex_backfill.py --status
+
+reflex-backfill-logs: ## Tail the backfill cron log
+	@tail -n 40 -f data/reflex_backfill/cron.log
+
+reflex-backfill-down: ## Remove the backfill cron tick (plan/state kept)
+	@$(PYTHON) dev-utils/reflex_backfill.py --cron-remove
 
 # ---- daily scheduler (local cron OR GCP Cloud Scheduler) -----------------
 # Backend is chosen by GCP_PROD_SCHEDULER in .env (disabled=local supercronic,
