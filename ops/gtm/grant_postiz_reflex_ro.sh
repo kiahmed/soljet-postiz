@@ -23,9 +23,10 @@ printf "\\set pw '%s'\nalter role gtm_reflex_ro login password :'pw';\n" "$pw" |
 dsn="postgresql://gtm_reflex_ro:${pw}@127.0.0.1:${POSTIZ_RO_PORT:-5433}/${POSTGRES_DB:-postiz-db-local}"
 media="${FRONTEND_URL%/}/uploads"
 touch "$target"; chmod 600 "$target"
-python3 - "$target" "$dsn" "$media" <<'EOF'
-import sys
-path, dsn, media = sys.argv[1:]
+GTM_DSN="$dsn" python3 - "$target" "$media" <<'EOF'
+import os, sys
+path, media = sys.argv[1:]
+dsn = os.environ["GTM_DSN"]           # env, not argv: argv is world-readable in ps
 keep = [l for l in open(path).read().splitlines()
         if not l.startswith(("POSTIZ_READ_DSN=", "POSTIZ_MEDIA_BASE="))]
 keep += [f"POSTIZ_READ_DSN={dsn}", f"POSTIZ_MEDIA_BASE={media}"]
