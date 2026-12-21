@@ -1,6 +1,9 @@
 services:
   postiz:
+    # Upstream Postiz + our TikTok post-screen patch (ops/postiz/). Built locally:
+    # `docker compose pull` leaves it alone; `make postiz-image` rebuilds it.
     image: ${POSTIZ_IMAGE}
+    build: ./ops/postiz
     container_name: postiz
     restart: unless-stopped
     labels:
@@ -43,6 +46,8 @@ services:
       X_API_SECRET: ${X_API_SECRET}
       LINKEDIN_CLIENT_ID: ${LINKEDIN_CLIENT_ID}
       LINKEDIN_CLIENT_SECRET: ${LINKEDIN_CLIENT_SECRET}
+      TIKTOK_CLIENT_ID: ${TIKTOK_CLIENT_ID:-}
+      TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
       REDDIT_CLIENT_ID: ${REDDIT_CLIENT_ID}
       REDDIT_CLIENT_SECRET: ${REDDIT_CLIENT_SECRET}
       TEMPORAL_ADDRESS: ${TEMPORAL_ADDRESS}
