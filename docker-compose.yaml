@@ -1,9 +1,13 @@
 services:
   postiz:
-    # Upstream Postiz + our TikTok post-screen patch (ops/postiz/). Built locally:
-    # `docker compose pull` leaves it alone; `make postiz-image` rebuilds it.
+    # postiz-app:tiktok-review = upstream + our TikTok patch, built ONLY by
+    # `make postiz-image`. No `build:` here on purpose: `up --build scheduler`
+    # also builds dependencies, which would retag and redeploy Postiz.
+    # pull_policy: a local-only tag must not fail `docker compose pull`.
+    # Roll back by digest (:latest moves):
+    # ghcr.io/gitroomhq/postiz-app@sha256:785f97312f66a347fb96cdccc4ded5a33ced69a672c89a9adc8054e7d6a21dc5
     image: ${POSTIZ_IMAGE}
-    build: ./ops/postiz
+    pull_policy: missing
     container_name: postiz
     restart: unless-stopped
     labels:

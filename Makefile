@@ -245,7 +245,7 @@ reflex-backfill-down: ## Remove the backfill cron tick (plan/state kept)
 	@$(PYTHON) dev-utils/reflex_backfill.py --cron-remove
 
 postiz-image:       ## Build the patched Postiz image (ops/postiz/); then: docker compose up -d --no-deps postiz
-	docker compose build postiz
+	docker build -t postiz-app:tiktok-review ops/postiz
 
 # ---- read-only Postiz access for other repos (ops/gtm/) --------------------
 gtm-postiz-ro:      ## Create/rotate GTM's read-only Reflex view login; DSN -> TARGET_ENV (default GTM-platfrom/.env)
