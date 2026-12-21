@@ -631,7 +631,7 @@ diff -ruN a/libraries/nestjs-libraries/src/dtos/posts/providers-settings/tiktok.
      description:
 diff -ruN a/libraries/nestjs-libraries/src/integrations/social/tiktok.provider.ts b/libraries/nestjs-libraries/src/integrations/social/tiktok.provider.ts
 --- a/libraries/nestjs-libraries/src/integrations/social/tiktok.provider.ts	2026-08-04 02:53:38.000000000 -0400
-+++ b/libraries/nestjs-libraries/src/integrations/social/tiktok.provider.ts	2026-12-21 16:24:55.719069923 -0500
++++ b/libraries/nestjs-libraries/src/integrations/social/tiktok.provider.ts	2026-12-21 17:27:15.287069658 -0500
 @@ -50,7 +50,8 @@
    }
  
@@ -661,10 +661,60 @@ diff -ruN a/libraries/nestjs-libraries/src/integrations/social/tiktok.provider.t
      return true;
    }
  
-@@ -394,6 +407,45 @@
+@@ -355,7 +368,7 @@
+       }${process?.env?.FRONTEND_URL}/integrations/social/tiktok`,
+     };
+ 
+-    const { access_token, refresh_token, scope } = await (
++    const token = await (
+       await fetch('https://open.tiktokapis.com/v2/oauth/token/', {
+         headers: {
+           'Content-Type': 'application/x-www-form-urlencoded',
+@@ -365,13 +378,14 @@
+       })
+     ).json();
+ 
++    if (!token.access_token) {
++      return this.connectError('login', token.error, token.error_description, token.log_id);
++    }
++
++    const { access_token, refresh_token, scope } = token;
+     this.checkScopes(this.scopes, scope);
+ 
+-    const {
+-      data: {
+-        user: { avatar_url, display_name, open_id, username },
+-      },
+-    } = await (
++    const info = await (
+       await fetch(
+         'https://open.tiktokapis.com/v2/user/info/?fields=open_id,avatar_url,display_name,union_id,username',
+         {
+@@ -383,6 +397,12 @@
+       )
+     ).json();
+ 
++    if (!info.data?.user?.open_id) {
++      return this.connectError('profile', info.error?.code, info.error?.message, info.error?.log_id);
++    }
++
++    const { avatar_url, display_name, open_id, username } = info.data.user;
++
+     return {
+       id: open_id.replace(/-/g, ''),
+       name: display_name,
+@@ -394,6 +414,53 @@
      };
    }
  
++  // Postiz hides thrown errors behind "Authentication failed"; a returned string
++  // is shown to the user. Only TikTok's error fields, never tokens or codes.
++  private connectError(step: string, code?: string, message?: string, logId?: string) {
++    const reason = `TikTok ${step} failed: ${message || 'no reason given'} (${code || 'unknown'})`;
++    console.error(reason, 'log_id:', logId);
++    return reason;
++  }
++
 +  // What the post screen must be built from (TikTok Content Sharing Guidelines):
 +  // nickname, allowed privacy levels, disabled interactions, max duration.
 +  async creatorInfo(accessToken: string) {
@@ -707,7 +757,7 @@ diff -ruN a/libraries/nestjs-libraries/src/integrations/social/tiktok.provider.t
    async maxVideoLength(accessToken: string) {
      const {
        data: { max_video_post_duration_sec },
-@@ -531,8 +583,8 @@
+@@ -531,8 +598,8 @@
              ? { title: firstPost.message }
              : {}),
            ...(isPhoto ? { description: firstPost.message } : {}),
