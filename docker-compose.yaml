@@ -305,6 +305,9 @@ services:
       - ${HOME}/.config/gcloud:/root/.config/gcloud:ro
       - ${GOOGLE_APPLICATION_CREDENTIALS:-/dev/null}:${GOOGLE_APPLICATION_CREDENTIALS:-/dev/null}:ro
       - ../catalyst-knowledge-graph:/catalyst-knowledge-graph:ro
+      # GTM's approved videos (bin/gtm_buffer_poster.py); same path as on the host
+      # because feed.json holds absolute clip paths. Read-only.
+      - /mnt/c/soljet_dev/GTM-platfrom/outbox:/mnt/c/soljet_dev/GTM-platfrom/outbox:ro
     depends_on:
       postiz:
         condition: service_started

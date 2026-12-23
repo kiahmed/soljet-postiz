@@ -1,26 +1,28 @@
 #!/usr/bin/env python3
-"""Post the GTM platform's approved Reflex videos through Buffer.
+"""Queue the GTM platform's approved Reflex videos in Buffer.
 
 TikTok, Instagram Reels and YouTube Shorts go straight from here to Buffer's
-API; Postiz is not involved. There is no scheduler or polling: cron starts this
-(--due) 3 minutes before each slot. It reads GTM's feed.json (only owner-approved
-items), picks one, uploads its clip, gives Buffer the exact posting time, waits
-for the link and exits. Undoing an approval before that run stops the post.
+API; Postiz is not involved. When the owner approves a video, GTM rewrites
+feed.json; watch() (a thread in the always-on ops/scheduler/trigger.py) sees the
+change, uploads the clip and gives Buffer the channel's next free slot. Buffer
+holds the post and publishes it. Undoing or changing an approval deletes the
+queued post again.
 
 Never posts twice: the receipt is written BEFORE createPost, and an unknown
 outcome (timeout, crash) is reported by email, not retried.
 
-Files, all in data/gtm_buffer/: receipts.json (GTM reads it), state.json, cron.log.
-Make targets: gtm-buffer-check / -preview / -up / -status / -down.
+Files, all in data/gtm_buffer/: receipts.json (GTM reads it), enabled (the
+on/off switch). Make targets: gtm-buffer-check / -preview / -up / -status / -down.
 """
 from __future__ import annotations
 
 import argparse
 import base64
+import fcntl
+import hashlib
 import importlib.util
 import json
 import os
-import subprocess
 import time as clock
 import urllib.error
 import urllib.request
@@ -32,13 +34,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 ET = ZoneInfo("America/New_York")
 FEED = Path("/mnt/c/soljet_dev/GTM-platfrom/outbox/reflex/feed.json")
 STATE_DIR = REPO_ROOT / "data" / "gtm_buffer"
-CRON_TAG = "# gtm-buffer"
 API = "https://api.buffer.com"
 UPLOADS = "https://uploads.buffer.com/uploads"
 MAX_CLIP = 100 * 1024 * 1024          # Buffer's limit for a one-request upload
-LEAD = timedelta(minutes=3)           # cron starts this long before a slot
-WINDOW = timedelta(minutes=60)        # a slot missed by more than this is skipped
-TRIES = 5                             # upload attempts, a minute apart
+MIN_LEAD = timedelta(minutes=10)      # never aim at a slot closer than this
+MAX_QUEUED = 10                       # Buffer free plan, per channel
+WATCH_S = 10                          # how often the feed file's timestamp is looked at
+REFRESH_S = 1800                      # links, failures, newly connected accounts, retries
 DAILY = range(7)
 MON, SAT, SUN = 0, 5, 6
 
@@ -158,6 +160,12 @@ class Buffer:
             raise RuntimeError(f"{r['__typename']}: {r.get('message')}")   # may have gone out
         raise Rejected(f"{r['__typename']}: {r.get('message')}")
 
+    def delete(self, post_id: str) -> None:
+        r = self.gql("mutation($i:DeletePostInput!){deletePost(input:$i){__typename "
+                     "... on MutationError{message}}}", {"i": {"id": post_id}})["deletePost"]
+        if r["__typename"] != "DeletePostSuccess":
+            raise RuntimeError(f"{r['__typename']}: {r.get('message')}")
+
     def post(self, post_id: str) -> dict:
         return self.gql("query($p:PostId!){post(input:{id:$p}){status externalLink sentAt error{message}}}",
                         {"p": post_id})["post"]
@@ -207,28 +215,31 @@ def problem(item: dict, ch: str) -> str | None:
     return None
 
 
-def pick(items: list[dict], ch: str, receipts: dict) -> dict | None:
-    """Proof bucket first, then the newest approval; one try per item and channel."""
+def candidates(items: list[dict], ch: str, receipts: dict) -> list[dict]:
+    """Not yet sent to this channel; Proof bucket first, then the newest approval."""
     ok = [i for i in items if ch not in receipts["items"].get(i["item_id"], {}) and not problem(i, ch)]
-    ok.sort(key=lambda i: (i.get("bucket") == "proof", i.get("approved_at") or ""), reverse=True)
-    return ok[0] if ok else None
+    return sorted(ok, key=lambda i: (i.get("bucket") == "proof", i.get("approved_at") or ""), reverse=True)
 
 
-def open_slot(ch: str, now: datetime) -> str | None:
-    now = now.astimezone(ET)
-    for day, at in CHANNELS[ch]["slots"]:
-        start = datetime.combine(now.date(), at, ET)
-        if now.weekday() == day and start - LEAD <= now < start + WINDOW:
-            return start.isoformat()
-    return None
+def next_slot(ch: str, taken: set[str], now: datetime) -> str:
+    """The first slot at least MIN_LEAD away that no other video holds (UTC, Buffer's format)."""
+    day = now.astimezone(ET).date()
+    for n in range(366):
+        d = day + timedelta(days=n)
+        for wd, at in sorted(CHANNELS[ch]["slots"]):
+            due = datetime.combine(d, at, ET).astimezone(timezone.utc)
+            iso = due.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            if d.weekday() == wd and due >= now + MIN_LEAD and iso not in taken:
+                return iso
+    raise RuntimeError("no free slot in a year")
 
 
-def when(slot: str, now: datetime) -> dict:
-    """Buffer posts at the slot itself, or at once if we are running late."""
-    due = datetime.fromisoformat(slot).astimezone(timezone.utc)
-    if due - now < timedelta(seconds=30):
-        return {"mode": "shareNow"}
-    return {"mode": "customScheduled", "dueAt": due.strftime("%Y-%m-%dT%H:%M:%S.000Z")}
+def fingerprint(item: dict, ch: str) -> str:
+    """Changes when anything that would be posted changes (text, flags, clip)."""
+    clip = Path(item["media"]["clip"])
+    st = clip.stat()
+    return hashlib.sha256(json.dumps([post_input(item, ch, "", ""), str(clip), st.st_size, int(st.st_mtime)],
+                                     sort_keys=True).encode()).hexdigest()[:16]
 
 
 def post_input(item: dict, ch: str, channel_id: str, asset: str) -> dict:
@@ -246,19 +257,19 @@ def post_input(item: dict, ch: str, channel_id: str, asset: str) -> dict:
             "assets": [{"video": {"id": asset}}], "metadata": meta}
 
 
-# ------------------------------------------------------------------------ tick
+# ------------------------------------------------------------------------ sync
 def follow_up(buf: Buffer, receipts: dict, now: datetime) -> None:
-    """Turn 'sending' receipts into published (with the link) or failed."""
+    """After its slot, turn a 'scheduled' receipt into published (with the link) or failed."""
     for item_id, chans in receipts["items"].items():
         for ch, r in chans.items():
-            age = now - datetime.fromisoformat(r["at"])
+            due = datetime.fromisoformat(r["at"])
             if r["status"] == "creating":       # crashed between the receipt and Buffer's answer
-                r.update(status="unknown", error="stopped while posting")
+                r.update(status="unknown", error="stopped while sending to Buffer")
                 _write("receipts.json", receipts)
-                alert(f"{ch}: check whether a video posted",
-                      f"{item_id}\nThe poster stopped mid-post. Look in Buffer; it will not be retried.")
-            elif r["status"] == "sending" or (r["status"] == "published" and not r["url"]
-                                              and age < timedelta(days=1)):
+                alert(f"{ch}: check Buffer for a video", f"{item_id}\nStopped while sending it. "
+                      "It may be queued in Buffer; it will not be sent again.")
+            elif now > due and (r["status"] == "scheduled" or (
+                    r["status"] == "published" and not r["url"] and now < due + timedelta(days=1))):
                 try:
                     p = buf.post(r["post_id"])
                 except Exception as e:  # noqa: BLE001
@@ -272,118 +283,143 @@ def follow_up(buf: Buffer, receipts: dict, now: datetime) -> None:
                     r.update(status="failed", error=(p["error"] or {}).get("message"))
                     _write("receipts.json", receipts)
                     alert(f"{ch}: video failed to publish", f"{item_id}\n{r['error']}\nNot retried.")
-                elif age > timedelta(hours=2) and not r.get("late_alert"):
+                elif now > due + timedelta(hours=2) and not r.get("late_alert"):
                     r["late_alert"] = True
                     _write("receipts.json", receipts)
                     alert(f"{ch}: video still not published", f"{item_id}\nBuffer status: {p['status']}")
 
 
-def tick(buf: Buffer, now: datetime) -> bool:
-    """One pass over the channels. True = an upload failed, worth another try."""
-    again = False
-    receipts = _read("receipts.json", {"schema": "soljet.gtm_receipts/v1", "items": {}})
-    state = _read("state.json", {"slots": {}, "alerted": {}})
-    follow_up(buf, receipts, now)
+def cancel_undone(buf: Buffer, items: list[dict], receipts: dict, now: datetime) -> None:
+    """Approval undone, or the item changed: take the queued post out of Buffer."""
+    by_id = {i["item_id"]: i for i in items}
+    for item_id, chans in list(receipts["items"].items()):
+        for ch, r in list(chans.items()):
+            if r["status"] != "scheduled" or now > datetime.fromisoformat(r["at"]):
+                continue
+            item = by_id.get(item_id)
+            if item and not problem(item, ch) and fingerprint(item, ch) == r["fingerprint"]:
+                continue
+            try:
+                if buf.post(r["post_id"])["status"] != "scheduled":
+                    continue                    # already going out; follow_up records it
+                buf.delete(r["post_id"])
+            except Exception as e:  # noqa: BLE001 - keep the receipt: tried again on the next pass
+                _log("cancel_failed", item=item_id, channel=ch, error=str(e)[:300])
+                if not r.get("cancel_alert"):
+                    r["cancel_alert"] = True
+                    _write("receipts.json", receipts)
+                    alert(f"{ch}: could not cancel a video", f"{item_id}\nDelete it in Buffer before {r['at']}.")
+                continue
+            del chans[ch]
+            if not chans:
+                del receipts["items"][item_id]
+            _write("receipts.json", receipts)
+            _log("cancelled", item=item_id, channel=ch, undone=item is None)
+
+
+def queue_new(buf: Buffer, items: list[dict], receipts: dict, now: datetime, warned: set) -> None:
     org = chans = None
     for ch in CHANNELS:
-        slot = open_slot(ch, now)
-        if not slot or state["slots"].get(ch) == slot:
-            continue
-        item = pick(load_feed(), ch, receipts)
-        if not item:
-            continue
-        try:
-            org = org or buf.org()
-            chans = chans if chans is not None else buf.channels(org)
-            target = find_channel(chans, ch)
-            if not target:
-                _log("not_connected", channel=ch)
+        for item in candidates(items, ch, receipts):
+            mine = [c[ch] for c in receipts["items"].values() if ch in c]
+            if sum(r["status"] in ("scheduled", "creating", "unknown") and datetime.fromisoformat(r["at"]) > now
+                   for r in mine) >= MAX_QUEUED:
+                break                           # the rest go in as slots free up
+            try:
+                org = org or buf.org()
+                chans = chans if chans is not None else buf.channels(org)
+                target = find_channel(chans, ch)
+                if not target:
+                    _log("not_connected", channel=ch)
+                    break
+                mark = fingerprint(item, ch)
+                inp = post_input(item, ch, target["id"], buf.upload(org, Path(item["media"]["clip"])))
+            except Exception as e:  # noqa: BLE001 - nothing sent yet: tried again on the next pass
+                _log("prepare_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
+                if (item["item_id"], ch) not in warned:
+                    warned.add((item["item_id"], ch))
+                    alert(f"{ch}: could not upload a video",
+                          f"{item['item_id']}\n{str(e)[:300]}\nTrying again every 30 minutes.")
+                break
+            # the upload took time: the owner may have undone or changed it meanwhile
+            fresh = next((i for i in load_feed() if i["item_id"] == item["item_id"]), None)
+            if not fresh or problem(fresh, ch) or fingerprint(fresh, ch) != mark:
+                _log("changed_before_sending", item=item["item_id"], channel=ch)
                 continue
-            inp = post_input(item, ch, target["id"],
-                             buf.upload(org, Path(item["media"]["clip"])))
-        except Exception as e:  # noqa: BLE001 - nothing posted yet: retry next tick
-            again = True
-            _log("prepare_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
-            if state["alerted"].get(ch) != slot:
-                state["alerted"][ch] = slot
-                _write("state.json", state)
-                alert(f"{ch}: could not prepare a video",
-                      f"{item['item_id']}\n{str(e)[:300]}\nTrying a few more times.")
-            continue
-        # the upload took time: the owner may have undone or changed it meanwhile
-        fresh = next((i for i in load_feed() if i["item_id"] == item["item_id"]), None)
-        if fresh != item:
-            _log("changed_before_posting", item=item["item_id"], channel=ch)
-            continue
-
-        r = {"via": "buffer", "status": "creating", "post_id": None, "url": None, "at": now.isoformat()}
-        receipts["items"].setdefault(item["item_id"], {})[ch] = r
-        _write("receipts.json", receipts)
-        state["slots"][ch] = slot
-        _write("state.json", state)
-        try:
-            inp.update(when(slot, _now()))
-            r.update(post_id=buf.create(inp), status="sending")
-            _log("sent_to_buffer", item=item["item_id"], channel=ch, post_id=r["post_id"])
-        except Rejected as e:
-            r.update(status="failed", error=str(e)[:300])
-        except Exception as e:  # noqa: BLE001 - it may have gone out: never retry
-            r.update(status="unknown", error=str(e)[:300])
-        _write("receipts.json", receipts)
-        if r["status"] == "failed":
-            alert(f"{ch}: Buffer refused a video", f"{item['item_id']}\n{r['error']}\nNot retried.")
-        elif r["status"] == "unknown":
-            alert(f"{ch}: check whether a video posted",
-                  f"{item['item_id']}\n{r['error']}\nLook in Buffer; it will not be retried.")
-    return again
+            due = next_slot(ch, {r["due"] for r in mine}, _now())
+            inp.update(mode="customScheduled", dueAt=due)
+            r = {"via": "buffer", "status": "creating", "post_id": None, "url": None,
+                 "at": due.replace(".000Z", "+00:00"), "due": due, "fingerprint": mark}
+            receipts["items"].setdefault(item["item_id"], {})[ch] = r
+            _write("receipts.json", receipts)
+            try:
+                r.update(post_id=buf.create(inp), status="scheduled")
+                _log("scheduled", item=item["item_id"], channel=ch, due=due, post_id=r["post_id"])
+            except Rejected as e:
+                r.update(status="failed", error=str(e)[:300])
+            except Exception as e:  # noqa: BLE001 - it may be queued: never retry
+                r.update(status="unknown", error=str(e)[:300])
+            _write("receipts.json", receipts)
+            if r["status"] == "failed":
+                alert(f"{ch}: Buffer refused a video", f"{item['item_id']}\n{r['error']}\nNot retried.")
+                break
+            if r["status"] == "unknown":
+                alert(f"{ch}: check Buffer for a video", f"{item['item_id']}\n{r['error']}\n"
+                      "It may be queued in Buffer; it will not be sent again.")
+                break
 
 
-def run(buf: Buffer) -> None:
-    """What cron starts: post, then stay until Buffer reports the links (15 min at most)."""
-    for n in range(TRIES):
-        if n:
-            clock.sleep(60)
-        if not tick(buf, _now()):
-            break
-    for _ in range(15):
-        receipts = _read("receipts.json", {"items": {}})
-        if not any(r["status"] == "sending" for c in receipts["items"].values() for r in c.values()):
-            return
-        clock.sleep(60)
+def sync(buf: Buffer, warned: set) -> None:
+    """Make Buffer match the feed. No Buffer calls when there is nothing to do."""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    with open(STATE_DIR / ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        receipts = _read("receipts.json", {"schema": "soljet.gtm_receipts/v1", "items": {}})
         follow_up(buf, receipts, _now())
+        items = load_feed()
+        cancel_undone(buf, items, receipts, _now())
+        queue_new(buf, items, receipts, _now(), warned)
+
+
+def watch() -> None:
+    """Runs forever inside trigger.py. Looks at the feed's timestamp; syncs when it changed."""
+    seen, last, warned = None, 0.0, set()
+    while True:
+        try:
+            if (STATE_DIR / "enabled").exists() and FEED.exists():
+                stamp = FEED.stat().st_mtime_ns
+                if stamp != seen or clock.monotonic() - last > REFRESH_S:
+                    seen, last = stamp, clock.monotonic()
+                    sync(Buffer(_key()), warned)
+            else:
+                seen = None                     # switched back on: look at everything again
+        except Exception as e:  # noqa: BLE001 - must never take trigger.py down
+            _log("sync_failed", error=f"{type(e).__name__}: {str(e)[:300]}")
+        clock.sleep(WATCH_S)
 
 
 # ------------------------------------------------------------------------- CLI
-def _crontab() -> list[str]:
-    out = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
-    return out.stdout.splitlines() if out.returncode == 0 else []
+def _key() -> str:
+    key = _watchdog()._dotenv().get("BUFFER_KEY")
+    if not key:
+        raise RuntimeError("BUFFER_KEY is not set in .env")
+    return key
 
 
-def cron_times() -> list[str]:
-    """One crontab time per distinct slot time, LEAD earlier (no slot is near midnight)."""
-    days: dict[time, set[int]] = {}
-    for cfg in CHANNELS.values():
-        for day, at in cfg["slots"]:
-            days.setdefault((datetime.combine(datetime.min.date() + timedelta(1), at) - LEAD).time(),
-                            set()).add((day + 1) % 7)          # cron: Sunday = 0
-    return [f"{t.minute} {t.hour} * * {'*' if len(d) == 7 else ','.join(map(str, sorted(d)))}"
-            for t, d in sorted(days.items())]
-
-
-def set_cron(on: bool) -> None:
-    lines = [ln for ln in _crontab() if CRON_TAG not in ln]
+def switch(on: bool) -> None:
+    flag = STATE_DIR / "enabled"
     if on:
+        check()
         STATE_DIR.mkdir(parents=True, exist_ok=True)
-        py = REPO_ROOT / ".venv" / "bin" / "python3"
-        if datetime.now().astimezone().utcoffset() != datetime.now(ET).utcoffset():
-            raise SystemExit("this machine's clock is not on Eastern time; cron would miss the slots")
-        lines += [f"{t} cd {REPO_ROOT} && flock -w 1200 {STATE_DIR}/.lock {py} {Path(__file__).resolve()} "
-                  f"--due >> {STATE_DIR}/cron.log 2>&1 {CRON_TAG}" for t in cron_times()]
-    subprocess.run(["crontab", "-"], input="\n".join(lines) + "\n", text=True, check=True)
-    print("cron", "ON" if on else "OFF")
+        flag.touch()
+        print("ON: approved videos go to Buffer within seconds")
+    else:
+        flag.unlink(missing_ok=True)
+        print("OFF: nothing new goes to Buffer. Videos already queued there will still post; delete them in Buffer.")
 
 
-def check(buf: Buffer) -> None:
+def check() -> None:
+    buf = Buffer(_key())
     chans = buf.channels(buf.org())
     for ch in CHANNELS:
         hit = find_channel(chans, ch)
@@ -391,14 +427,15 @@ def check(buf: Buffer) -> None:
 
 
 def preview() -> None:
-    items = load_feed()
-    receipts = _read("receipts.json", {"items": {}})
+    items, receipts, now = load_feed(), _read("receipts.json", {"items": {}}), _now()
     print(f"{len(items)} approved item(s) in GTM's feed")
     for ch in CHANNELS:
-        nxt = pick(items, ch, receipts)
-        print(f"\n== {ch}: next is {nxt['item_id'] if nxt else 'nothing'}")
-        if nxt:
-            print(json.dumps(post_input(nxt, ch, "<channel>", "<clip>"), indent=1, ensure_ascii=False))
+        taken = {c[ch]["due"] for c in receipts["items"].values() if ch in c}
+        print(f"\n== {ch}: next free slot {next_slot(ch, taken, now)}")
+        for i in candidates(items, ch, receipts):
+            due = next_slot(ch, taken, now)
+            taken.add(due)
+            print(due, i["item_id"], json.dumps(post_input(i, ch, "<channel>", "<clip>"), indent=1, ensure_ascii=False))
         for i in items:
             why = problem(i, ch)
             if why:
@@ -406,36 +443,21 @@ def preview() -> None:
 
 
 def status() -> None:
-    print("cron", "ON" if any(CRON_TAG in ln for ln in _crontab()) else "OFF")
-    live = {i["item_id"] for i in load_feed()}
+    print("ON" if (STATE_DIR / "enabled").exists() else "OFF")
     for item_id, chans in _read("receipts.json", {"items": {}})["items"].items():
         for ch, r in chans.items():
-            print(f"{r['at'][:16]}  {ch:16} {r['status']:10} {item_id}  {r['url'] or r.get('error') or ''}"
-                  + ("" if item_id in live else "  (approval since undone)"))
+            at = datetime.fromisoformat(r["at"]).astimezone(ET).strftime("%a %b %d %H:%M ET")
+            print(f"{at}  {ch:16} {r['status']:10} {item_id}  {r['url'] or r.get('error') or ''}")
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     g = ap.add_mutually_exclusive_group(required=True)
-    for a in ("due", "check", "preview", "status", "cron-install", "cron-remove"):
-        g.add_argument(f"--{a}", action="store_true")
-    a = ap.parse_args()
-    if a.preview:
-        return preview()
-    if a.status:
-        return status()
-    if a.cron_remove:
-        return set_cron(False)
-    key = _watchdog()._dotenv().get("BUFFER_KEY")
-    if not key:
-        raise SystemExit("BUFFER_KEY is not set in .env")
-    buf = Buffer(key)
-    if a.check:
-        return check(buf)
-    if a.cron_install:
-        check(buf)
-        return set_cron(True)
-    run(buf)
+    todo = {"check": check, "preview": preview, "status": status,
+            "on": lambda: switch(True), "off": lambda: switch(False)}
+    for a in todo:
+        g.add_argument(f"--{a}", action="store_const", dest="do", const=todo[a])
+    ap.parse_args().do()
 
 
 if __name__ == "__main__":
