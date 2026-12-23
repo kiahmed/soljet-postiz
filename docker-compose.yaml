@@ -1,13 +1,6 @@
 services:
   postiz:
-    # postiz-app:tiktok-review = upstream + our TikTok patch, built ONLY by
-    # `make postiz-image`. No `build:` here on purpose: `up --build scheduler`
-    # also builds dependencies, which would retag and redeploy Postiz.
-    # pull_policy: a local-only tag must not fail `docker compose pull`.
-    # Roll back by digest (:latest moves):
-    # ghcr.io/gitroomhq/postiz-app@sha256:785f97312f66a347fb96cdccc4ded5a33ced69a672c89a9adc8054e7d6a21dc5
     image: ${POSTIZ_IMAGE}
-    pull_policy: missing
     container_name: postiz
     restart: unless-stopped
     labels:
@@ -50,8 +43,6 @@ services:
       X_API_SECRET: ${X_API_SECRET}
       LINKEDIN_CLIENT_ID: ${LINKEDIN_CLIENT_ID}
       LINKEDIN_CLIENT_SECRET: ${LINKEDIN_CLIENT_SECRET}
-      TIKTOK_CLIENT_ID: ${TIKTOK_CLIENT_ID:-}
-      TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
       REDDIT_CLIENT_ID: ${REDDIT_CLIENT_ID}
       REDDIT_CLIENT_SECRET: ${REDDIT_CLIENT_SECRET}
       TEMPORAL_ADDRESS: ${TEMPORAL_ADDRESS}
