@@ -53,3 +53,5 @@ ops/scheduler/crontab
 
 # Weekly GA report (make ga-weekly): real traffic data + GA property IDs — repo is public, keep it local
 docs/weekly_ga_updates.html
+# bin/gtm_buffer_poster.py receipts, state and log (per-machine)
+data/gtm_buffer/

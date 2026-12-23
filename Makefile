@@ -1,7 +1,7 @@
 # Postiz operator targets. Thin wrappers over the existing *.sh scripts,
 # docker-compose, and the daily poster (bin/daily.py). Run `make` for the list.
 .DEFAULT_GOAL := help
-.PHONY: gtm-postiz-ro reflex-backfill-preview reflex-backfill-up reflex-backfill-status reflex-backfill-logs reflex-backfill-down help venv postiz-export postiz-import postiz-uploads deploy status update down clean clean-stopped clean-deep logs \
+.PHONY: gtm-buffer-check gtm-buffer-preview gtm-buffer-up gtm-buffer-status gtm-buffer-logs gtm-buffer-down gtm-postiz-ro reflex-backfill-preview reflex-backfill-up reflex-backfill-status reflex-backfill-logs reflex-backfill-down help venv postiz-export postiz-import postiz-uploads deploy status update down clean clean-stopped clean-deep logs \
         ps restart heal heal-check check post post-preview regenerate insights-post manual-queue post-status ga-weekly \
         social-status social-cache social-cache-list social-cache-clean social-cache-update \
         scheduler-up scheduler-down scheduler-restart scheduler-logs scheduler-run scheduler-show \
@@ -243,6 +243,25 @@ reflex-backfill-logs: ## Tail the backfill cron log
 
 reflex-backfill-down: ## Remove the backfill cron tick (plan/state kept)
 	@$(PYTHON) dev-utils/reflex_backfill.py --cron-remove
+
+# ---- GTM videos -> Buffer (TikTok, Instagram Reels, YouTube Shorts) ---------
+gtm-buffer-check:   ## Show which Buffer accounts are connected (posts nothing)
+	@$(PYTHON) bin/gtm_buffer_poster.py --check
+
+gtm-buffer-preview: ## Show the next video per channel and its exact text (posts nothing)
+	@$(PYTHON) bin/gtm_buffer_poster.py --preview
+
+gtm-buffer-up:      ## Turn ON automatic posting of approved GTM videos (5-min cron tick)
+	@$(PYTHON) bin/gtm_buffer_poster.py --cron-install
+
+gtm-buffer-status:  ## What was posted, links, failures, cron on/off
+	@$(PYTHON) bin/gtm_buffer_poster.py --status
+
+gtm-buffer-logs:    ## Tail the poster's log
+	@tail -n 40 -f data/gtm_buffer/cron.log
+
+gtm-buffer-down:    ## Turn OFF automatic posting (receipts kept)
+	@$(PYTHON) bin/gtm_buffer_poster.py --cron-remove
 
 # ---- read-only Postiz access for other repos (ops/gtm/) --------------------
 gtm-postiz-ro:      ## Create/rotate GTM's read-only Reflex view login; DSN -> TARGET_ENV (default GTM-platfrom/.env)
