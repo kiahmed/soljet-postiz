@@ -2,7 +2,7 @@
 import copy
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -11,6 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bin import gtm_buffer_poster as g  # noqa: E402
 
 WED = datetime(2026, 12, 23, 10, 0, tzinfo=g.ET)
+RAW = {"GTM_VIDEO_TIMING": "after_post", "GTM_VIDEO_DELAY_MINUTES": "10", "GTM_VIDEO_MAX_AGE_HOURS": "3",
+       "GTM_VIDEO_CHANNELS": "tiktok", "GTM_VIDEO_CLEANUP_HOURS": "24",
+       "GTM_VIDEO_SLOTS_TIKTOK": "Mon 09:00, Sat 17:00, Sun 09:00",
+       "GTM_VIDEO_SLOTS_LINKEDIN": "daily 10:00", "GTM_VIDEO_SLOTS_X": "daily 13:00"}
 SAT_5PM, SUN_9AM, MON_9AM = ("2026-12-26T22:00:00.000Z", "2026-12-27T14:00:00.000Z", "2026-12-28T14:00:00.000Z")
 
 
@@ -22,7 +26,9 @@ def item(root, n, bucket="proof", at="2026-12-23T10:00:00+00:00", **kw):
             "brand_organic": True, "media": {"clip": str(d / "clip.mp4")},
             "channels": {"tiktok": {"text": f"tt {n}", "issues": []},
                          "instagram_reels": {"text": f"ig {n}", "issues": []},
-                         "youtube_shorts": {"title": f"yt {n}", "description": "d", "issues": []}}, **kw}
+                         "youtube_shorts": {"title": f"yt {n}", "description": "d", "issues": []},
+                         "linkedin": {"text": f"li {n} https://reflex.facades.trade/s/1", "issues": []},
+                         "x": {"text": f"x {n} +22% (1.29 → 1.57). $SPY", "issues": []}}, **kw}
 
 
 class Fake:
@@ -30,7 +36,7 @@ class Fake:
         self.created, self.deleted, self.calls = [], [], 0
         self.raise_create = self.raise_delete = self.on_upload = None
         self.state = {"status": "scheduled", "externalLink": None, "sentAt": None, "error": None}
-        self.services = [("tiktok", "reflex_news_trades")]
+        self.services = [("tiktok", "reflex_news_trades"), ("linkedin-page", "Reflex"), ("x", "REFLEX")]
 
     def org(self):
         self.calls += 1
@@ -69,12 +75,14 @@ class Env:
         mp.setattr(g, "STATE_DIR", tmp / "state")
         mp.setattr(g, "alert", lambda s, b: self.mails.append(s))
         mp.setattr(g, "_now", lambda: self.now.astimezone(g.timezone.utc))
+        self.cfg, self.posted = g.Settings(RAW), {}
+        mp.setattr(g, "reflex_posts", lambda ids: {i: t for i, t in self.posted.items() if i in ids})
         self.feed()
 
     def feed(self, *items):
         g.FEED.write_text(json.dumps({"schema": "gtm.feed/v1", "items": list(items)}))
 
-    def sync(self): g.sync(self.buf, self.warned)
+    def sync(self): g.sync({"buffer": self.buf, "postiz": self.buf}, self.warned, self.cfg)
 
     def due(self): return [c["dueAt"] for c in self.buf.created]
 
@@ -100,9 +108,10 @@ def test_approved_videos_take_the_next_free_slots_proof_first(e):
 
 def test_slot_too_close_is_skipped_and_summer_time_is_right():
     at = lambda *a: datetime(*a, tzinfo=g.ET)  # noqa: E731
-    assert g.next_slot("tiktok", set(), at(2026, 12, 26, 16, 50)) == SAT_5PM
-    assert g.next_slot("tiktok", set(), at(2026, 12, 26, 16, 51)) == SUN_9AM
-    assert g.next_slot("tiktok", set(), at(2026, 7, 6, 8, 0)) == "2026-07-06T13:00:00.000Z"
+    tt = g.Settings(RAW).slots["tiktok"]
+    assert g.next_slot(tt, set(), at(2026, 12, 26, 16, 50)) == SAT_5PM
+    assert g.next_slot(tt, set(), at(2026, 12, 26, 16, 51)) == SUN_9AM
+    assert g.next_slot(tt, set(), at(2026, 7, 6, 8, 0)) == "2026-07-06T13:00:00.000Z"
 
 
 def test_undo_deletes_it_and_reapproving_schedules_again(e):
@@ -238,8 +247,9 @@ def test_unreadable_feed_cancels_nothing(e):
 
 def test_watch_only_acts_when_on_and_when_the_feed_changed(e, monkeypatch):
     syncs, naps = [], []
-    monkeypatch.setattr(g, "_key", lambda: "k")
-    monkeypatch.setattr(g, "sync", lambda b, w: syncs.append(1))
+    monkeypatch.setattr(g, "backends", dict)
+    monkeypatch.setattr(g, "settings", dict)
+    monkeypatch.setattr(g, "sync", lambda b, w, c: syncs.append(1))
 
     def nap(_):
         naps.append(len(syncs))
@@ -278,3 +288,105 @@ def test_youtube_and_instagram_input(e):
     assert y["metadata"]["youtube"]["categoryId"] == "27" and y["text"] == "d"
     assert g.post_input({**i, "ai_generated": True}, "instagram_reels", "c", "a")["metadata"]["instagram"] == {
         "type": "reel", "shouldShareToFeed": True, "isAiGenerated": True}
+
+
+def live(e, n=1, minutes_ago=0, suffix=""):
+    e.posted["ep"] = e.now - timedelta(minutes=minutes_ago)
+    return {**item(e.out, n), "item_id": "reflex:signal:ep" + suffix}
+
+
+def test_live_video_goes_ten_minutes_after_its_post(e):
+    e.feed(live(e, minutes_ago=4))
+    e.sync()
+    assert e.due() == ["2026-12-23T15:06:00.000Z"]            # posted 9:56 ET
+
+
+def test_live_video_approved_late_goes_now_and_very_late_takes_a_slot(e):
+    e.feed(live(e, minutes_ago=60))
+    e.sync()
+    e.feed()
+    e.sync()
+    e.feed(live(e, minutes_ago=181))
+    e.sync()
+    assert e.due() == ["2026-12-23T15:02:00.000Z", SAT_5PM]
+
+
+def test_two_live_videos_are_spaced(e):
+    e.feed(live(e), live(e, 2, suffix=":skit-x"))
+    e.sync()
+    a, b = (datetime.fromisoformat(d) for d in e.due())
+    assert abs(a - b) == timedelta(minutes=10)
+
+
+def test_slots_mode_and_lookup_failure_use_the_slots(e, monkeypatch):
+    e.feed(live(e))
+    e.cfg.timing = "slots"
+    e.sync()
+    e.feed()
+    e.sync()
+    e.cfg.timing = "after_post"
+    monkeypatch.setattr(g, "reflex_posts", lambda ids: 1 / 0)
+    e.feed(live(e))
+    e.sync()
+    assert e.due() == [SAT_5PM, SAT_5PM]
+
+
+def test_linkedin_and_x_go_through_postiz(e):
+    e.cfg = g.Settings({**RAW, "GTM_VIDEO_CHANNELS": "linkedin,x"})
+    e.feed(item(e.out, 1))
+    e.sync()
+    assert [(c["text"][:4], c["dueAt"], c["media"]) for c in e.buf.created] == [
+        ("li 1", "2026-12-24T15:00:00.000Z", "asset"), ("x 1 ", "2026-12-23T18:00:00.000Z", "asset")]
+    rs = g._read("receipts.json", {})["items"]["reflex:1"]
+    assert {r["via"] for r in rs.values()} == {"postiz"}
+
+
+@pytest.mark.parametrize("text", ["a" * 281, "see https://a.b/c", "go to reflex.facades.trade now", "🔴" * 141])
+def test_x_text_that_is_too_long_or_has_a_link_is_refused(e, text):
+    i = item(e.out, 1)
+    i["channels"]["x"]["text"] = text
+    assert g.problem(i, "x")
+
+
+def test_clip_is_deleted_a_day_after_the_last_channel_posted(e):
+    e.cfg = g.Settings({**RAW, "GTM_VIDEO_CHANNELS": "tiktok,x"})
+    e.feed(item(e.out, 1))
+    d = e.out / "i1"
+    (d / "voiceover.wav").write_bytes(b"w")
+    (d / "manifest.json").write_text("{}")
+    e.sync()
+    e.now = datetime(2026, 12, 24, 14, 0, tzinfo=g.ET)        # x is out, TikTok is not
+    e.buf.state = {"status": "sent", "externalLink": "u", "sentAt": None, "error": None}
+    e.sync()
+    assert (d / "clip.mp4").exists()
+    e.now = datetime(2026, 12, 26, 17, 5, tzinfo=g.ET)
+    e.sync()
+    assert (d / "clip.mp4").exists()
+    e.now = datetime(2026, 12, 27, 17, 5, tzinfo=g.ET)
+    e.sync()
+    e.sync()
+    assert sorted(f.name for f in d.iterdir()) == ["manifest.json"] and len(e.buf.created) == 2
+
+
+def test_failed_channel_keeps_the_clip(e):
+    e.feed(item(e.out, 1))
+    e.buf.raise_create = g.Rejected("no")
+    e.sync()
+    e.now = datetime(2027, 2, 1, 9, 0, tzinfo=g.ET)
+    e.sync()
+    assert (e.out / "i1" / "clip.mp4").exists()
+
+
+def test_bad_config_is_refused():
+    for k, v in (("TIMING", "x"), ("CHANNELS", "myspace"), ("SLOTS_TIKTOK", "")):
+        with pytest.raises((RuntimeError, ValueError)):
+            g.Settings({**RAW, "GTM_VIDEO_" + k: v})
+
+
+def test_x_post_has_no_link_reply_when_switched_off():
+    from types import SimpleNamespace as NS
+    from bin import reflex_poster as rp
+    raw = {"REFLEX_CTA_URL": "https://r.t", "REFLEX_X_CTA_POINTER": "Sign-up link in bio", "REFLEX_X_LINK_REPLY": "false"}
+    assert rp.with_cta(NS(raw=raw, id="reflex", parent_id=None), "X", "Body #Reflex") == ["Body #Reflex\nSign-up link in bio"]
+    assert "https://" in rp.with_cta(NS(raw=raw, id="reflex", parent_id=None), "LINKEDIN", "Body")[0]
+    assert len(rp.with_cta(NS(raw={**raw, "REFLEX_X_LINK_REPLY": "true"}, id="reflex", parent_id=None), "X", "Body")) == 2

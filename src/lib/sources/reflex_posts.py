@@ -77,6 +77,13 @@ class ReflexPostsDB:
             f"order by t.move_bps desc nulls last", (days,))
         return [dict(r[0]) for r in rows]
 
+    def posted_at(self, episode_ids: list[str]) -> dict:
+        """{episode_id: time} for the signals already posted. The poster runs
+        within a minute of created_at, so that is the time given."""
+        rows = self._read(f"select episode_id::text, max(created_at) from {self.table} "
+                          "where posted and episode_id::text = any(%s) group by 1", (episode_ids,))
+        return dict(rows)
+
     @contextmanager
     def claim(self, post_id: int):
         """Yield (row, mark_posted) with the row locked for this transaction.

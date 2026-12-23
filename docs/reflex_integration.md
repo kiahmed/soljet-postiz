@@ -144,3 +144,11 @@ make reflex-event EVENT='{"post_id":5}' MODE=now  # publish + posted=true
 2. `make reflex-deploy` — redeploys the poster with the channel ids and creates the
    push subscription + dead-letter.
 3. `make reflex-preflight` — all green.
+
+## 2026-12-23: X without the link reply, and GTM videos
+
+- X posts no longer add a self-reply with the sign-up link (X's API bills a post with a link $0.20, a plain
+  one $0.015). They end with "Sign-up link in bio". `REFLEX_X_LINK_REPLY="true"` brings the reply back.
+- `bin/gtm_buffer_poster.py` schedules the GTM platform's approved videos: TikTok, Instagram and YouTube
+  through Buffer, LinkedIn and X through Postiz. Timing, slots and cleanup: `GTM_VIDEO_*` in
+  `products/facades/reflex_tier.config`. Commands: `make gtm-buffer-check|preview|up|status|down`.

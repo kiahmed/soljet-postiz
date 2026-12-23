@@ -392,6 +392,8 @@ def with_cta(tier, label: str, text: str, hook: str | None = None) -> list[str]:
     X: the link goes in a self-reply and the first tweet ends with the sign-up
     pointer; to fit 280 non-brand tags drop from the end, then the wording is
     shortened. Other channels: each a paragraph, link last.
+    REFLEX_X_LINK_REPLY="false": no self-reply on X, only the pointer (X bills
+    a post with a link at 13x a plain one).
     The link is off while REFLEX_CTA_URL is blank."""
     url = tag_links(tier, label, (tier.raw.get("REFLEX_CTA_URL") or "").strip(),
                     content="move")
@@ -400,6 +402,8 @@ def with_cta(tier, label: str, text: str, hook: str | None = None) -> list[str]:
     if label.upper() != "X":
         return ["\n\n".join(x for x in (text, hook, cta) if x)]
     pointer = (tier.raw.get("REFLEX_X_CTA_POINTER") or "Sign up link below ↓") if cta else None
+    if str(tier.raw.get("REFLEX_X_LINK_REPLY") or "true").strip().lower() == "false":
+        cta = None
 
     def assemble(body):
         return "\n".join(x for x in (body, hook, pointer) if x)

@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
-"""Queue the GTM platform's approved Reflex videos in Buffer.
+"""Schedule the GTM platform's approved Reflex videos.
 
-TikTok, Instagram Reels and YouTube Shorts go straight from here to Buffer's
-API; Postiz is not involved. When the owner approves a video, GTM rewrites
-feed.json; watch() (a thread in the always-on ops/scheduler/trigger.py) sees the
-change, uploads the clip and gives Buffer the channel's next free slot. Buffer
-holds the post and publishes it. Undoing or changing an approval deletes the
-queued post again.
+TikTok, Instagram Reels and YouTube Shorts go through Buffer; LinkedIn and X go
+through Postiz. When the owner approves a video, GTM rewrites feed.json;
+watch() (a thread in the always-on ops/scheduler/trigger.py) sees the change,
+uploads the clip and hands it over with a posting time; Buffer or Postiz holds
+it and posts it. Undoing or changing an approval deletes the queued post again.
 
-Never posts twice: the receipt is written BEFORE createPost, and an unknown
-outcome (timeout, crash) is reported by email, not retried.
+Posting time (GTM_VIDEO_* in products/facades/reflex_tier.config):
+  after_post  a video whose signal the Reflex poster just posted goes out
+              GTM_VIDEO_DELAY_MINUTES after that post; older videos use the slots
+  slots       every video takes its channel's next free slot
+
+A clip is deleted from GTM's outbox GTM_VIDEO_CLEANUP_HOURS after it is
+published on every channel in GTM_VIDEO_CHANNELS.
+
+Never posts twice: the receipt is written BEFORE the post is created, and an
+unknown outcome (timeout, crash) is reported by email, not retried.
 
 Files, all in data/gtm_buffer/: receipts.json (GTM reads it), enabled (the
 on/off switch). Make targets: gtm-buffer-check / -preview / -up / -status / -down.
@@ -23,6 +30,8 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
+import sys
 import time as clock
 import urllib.error
 import urllib.request
@@ -31,6 +40,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
 ET = ZoneInfo("America/New_York")
 FEED = Path("/mnt/c/soljet_dev/GTM-platfrom/outbox/reflex/feed.json")
 STATE_DIR = REPO_ROOT / "data" / "gtm_buffer"
@@ -38,27 +48,56 @@ API = "https://api.buffer.com"
 UPLOADS = "https://uploads.buffer.com/uploads"
 MAX_CLIP = 100 * 1024 * 1024          # Buffer's limit for a one-request upload
 MIN_LEAD = timedelta(minutes=10)      # never aim at a slot closer than this
+LIVE_LEAD = timedelta(minutes=2)      # same, for a video that follows a live post
 MAX_QUEUED = 10                       # Buffer free plan, per channel
 WATCH_S = 10                          # how often the feed file's timestamp is looked at
 REFRESH_S = 1800                      # links, failures, newly connected accounts, retries
-DAILY = range(7)
-MON, SAT, SUN = 0, 5, 6
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
-# feed channel -> Buffer service, the account it must be (None = the only one
-# connected), and its slots in ET. TikTok's are the owner's; the rest are daily.
+# feed channel -> who posts it, the service there, and the account it must be
+# (None = the only one connected). Slots and timing are in the tier config.
 CHANNELS = {
-    "tiktok": {"service": "tiktok", "account": "reflex_news_trades",
-               "slots": [(MON, time(9)), (SAT, time(17)), (SUN, time(9))]},
-    "instagram_reels": {"service": "instagram", "account": None,
-                        "slots": [(d, time(12)) for d in DAILY]},
-    "youtube_shorts": {"service": "youtube", "account": None,
-                       "slots": [(d, time(18)) for d in DAILY]},
+    "tiktok": {"via": "buffer", "service": "tiktok", "account": "reflex_news_trades"},
+    "instagram_reels": {"via": "buffer", "service": "instagram", "account": None},
+    "youtube_shorts": {"via": "buffer", "service": "youtube", "account": None},
+    "linkedin": {"via": "postiz", "service": "linkedin-page", "account": "Reflex"},
+    "x": {"via": "postiz", "service": "x", "account": "REFLEX"},
 }
 YT_CATEGORIES = {"Education": "27", "People & Blogs": "22", "News & Politics": "25"}
 
 
 class Rejected(Exception):
-    """Buffer answered and refused: nothing was posted."""
+    """Buffer or Postiz answered and refused: nothing was posted."""
+
+
+class Settings:
+    """GTM_VIDEO_* from the Reflex tier config; read on every pass, so edits need no restart."""
+    def __init__(self, raw: dict):
+        get = lambda k: str(raw.get("GTM_VIDEO_" + k) or "").strip()  # noqa: E731
+        self.channels = [c.strip() for c in get("CHANNELS").split(",") if c.strip()]
+        self.timing = get("TIMING")
+        self.delay = timedelta(minutes=int(get("DELAY_MINUTES")))
+        self.max_age = timedelta(hours=float(get("MAX_AGE_HOURS")))
+        self.cleanup = timedelta(hours=float(get("CLEANUP_HOURS"))) if get("CLEANUP_HOURS") else None
+        self.slots = {c: self._slots(get("SLOTS_" + c.upper())) for c in self.channels}
+        bad = [c for c in self.channels if c not in CHANNELS or not self.slots[c]]
+        if bad or self.timing not in ("after_post", "slots"):
+            raise RuntimeError(f"bad GTM_VIDEO_ config: timing {self.timing!r}, channels {bad}")
+
+    @staticmethod
+    def _slots(text: str) -> list[tuple[int, time]]:
+        """'Mon 09:00, Sat 17:00' or 'daily 12:00', Eastern time."""
+        out = []
+        for part in filter(None, (x.strip() for x in text.split(","))):
+            day, at = part.split()
+            days = range(7) if day.lower() == "daily" else [DAYS.index(day.lower()[:3])]
+            out += [(d, time.fromisoformat(at)) for d in days]
+        return sorted(out)
+
+
+def settings() -> Settings:
+    from src.lib.config_loader import load_tier
+    return Settings(load_tier("reflex").raw)
 
 
 def _now() -> datetime:
@@ -171,12 +210,61 @@ class Buffer:
                         {"p": post_id})["post"]
 
 
+class Postiz:
+    """LinkedIn and X, through our own Postiz. Same methods as Buffer."""
+    STATUS = {"QUEUE": "scheduled", "PUBLISHED": "sent", "ERROR": "error"}
+
+    def __init__(self, env: dict):
+        from src.lib.postiz_client import PostizClient
+        self.c = PostizClient(env["POSTIZ_API_KEY"], env.get("POSTIZ_API_URL"))
+
+    def _call(self, method: str, path: str, **kw):
+        import requests
+        r = requests.request(method, f"{self.c.base}/api/public/v1/{path}", headers=self.c.h, timeout=30, **kw)
+        r.raise_for_status()
+        return r.json()
+
+    def org(self) -> None:
+        return None
+
+    def channels(self, org) -> list[dict]:
+        return [{"id": i["id"], "name": i["name"], "service": i["identifier"], "isDisconnected": bool(i["disabled"])}
+                for i in self._call("GET", "integrations")]
+
+    def upload(self, org, clip: Path) -> dict:
+        up = self.c.upload(clip)
+        return {"id": up["id"], "path": up["path"]}
+
+    def create(self, inp: dict) -> str:
+        import requests
+        try:
+            out = self.c.create_post(text=inp["text"], integration_ids=[inp["channelId"]], mode="schedule",
+                                     publish_date=inp["dueAt"], media=[inp["media"]])
+        except requests.HTTPError as e:
+            if 400 <= e.response.status_code < 500:
+                raise Rejected(str(e)[:300]) from None
+            raise
+        return out[0]["postId"]
+
+    def delete(self, post_id: str) -> None:
+        self._call("DELETE", f"posts/{post_id}")
+
+    def post(self, post_id: str) -> dict:
+        now, iso = _now(), "%Y-%m-%dT%H:%M:%S.000Z"
+        for p in self._call("GET", "posts", params={"startDate": (now - timedelta(days=30)).strftime(iso),
+                                                    "endDate": (now + timedelta(days=30)).strftime(iso)})["posts"]:
+            if p["id"] == post_id:
+                return {"status": self.STATUS.get(p["state"], p["state"]), "externalLink": p["releaseURL"],
+                        "sentAt": None, "error": {"message": "see the Postiz failure email"}}
+        raise RuntimeError("post not found in Postiz")
+
+
 def find_channel(chans: list[dict], ch: str) -> dict | None:
     cfg = CHANNELS[ch]
     hits = [c for c in chans if c["service"] == cfg["service"] and not c["isDisconnected"]
             and cfg["account"] in (None, c["name"])]
     if len(hits) > 1:
-        raise RuntimeError(f"{len(hits)} {cfg['service']} accounts in Buffer; set the account in CHANNELS")
+        raise RuntimeError(f"{len(hits)} {cfg['service']} accounts connected; set the account in CHANNELS")
     return hits[0] if hits else None
 
 
@@ -186,6 +274,12 @@ def load_feed() -> list[dict]:
     if f.get("schema") != "gtm.feed/v1":
         raise RuntimeError(f"unknown feed schema {f.get('schema')!r}")
     return f["items"]
+
+
+def x_len(text: str) -> int:
+    """X counts emoji, arrows and other wide characters as two."""
+    return sum(1 if ord(c) <= 0x10FF or 0x2000 <= ord(c) <= 0x200D or 0x2010 <= ord(c) <= 0x201F
+               or 0x2032 <= ord(c) <= 0x2037 else 2 for c in text)
 
 
 def problem(item: dict, ch: str) -> str | None:
@@ -205,8 +299,13 @@ def problem(item: dict, ch: str) -> str | None:
             return "bad YouTube description"
         if (c.get("category") or "Education") not in YT_CATEGORIES:
             return f"unknown YouTube category {c['category']!r}"
-    elif not c.get("text") or len(c["text"]) > 2200:
-        return "text missing or over 2,200 characters"
+    elif not c.get("text") or len(c["text"]) > (3000 if ch == "linkedin" else 2200):
+        return "text missing or too long"
+    if ch == "x":
+        if x_len(c["text"]) > 280:
+            return "X text over 280"
+        if re.search(r"https?://|www\.|\b[\w-]+\.(com|trade|ai|io|net|org|co)\b", c["text"], re.I):
+            return "link in the X text (X charges 13x for it)"
     clip = Path((item.get("media") or {}).get("clip") or "/nonexistent").resolve()
     if clip.suffix != ".mp4" or FEED.parent.resolve() not in clip.parents or not clip.is_file():
         return "clip missing"
@@ -221,17 +320,53 @@ def candidates(items: list[dict], ch: str, receipts: dict) -> list[dict]:
     return sorted(ok, key=lambda i: (i.get("bucket") == "proof", i.get("approved_at") or ""), reverse=True)
 
 
-def next_slot(ch: str, taken: set[str], now: datetime) -> str:
-    """The first slot at least MIN_LEAD away that no other video holds (UTC, Buffer's format)."""
+def next_slot(slots: list, taken: set[str], now: datetime) -> str:
+    """The first slot at least MIN_LEAD away that no other video holds (UTC, ISO)."""
     day = now.astimezone(ET).date()
     for n in range(366):
         d = day + timedelta(days=n)
-        for wd, at in sorted(CHANNELS[ch]["slots"]):
-            due = datetime.combine(d, at, ET).astimezone(timezone.utc)
-            iso = due.strftime("%Y-%m-%dT%H:%M:%S.000Z")
-            if d.weekday() == wd and due >= now + MIN_LEAD and iso not in taken:
-                return iso
+        for wd, at in slots:
+            due = datetime.combine(d, at, ET)
+            if d.weekday() == wd and due >= now + MIN_LEAD and _iso(due) not in taken:
+                return _iso(due)
     raise RuntimeError("no free slot in a year")
+
+
+def _iso(t: datetime) -> str:
+    return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def signal_id(item: dict) -> str | None:
+    kind = item["item_id"].split(":")       # reflex:signal:<episode id>[:skit-...]
+    return kind[2] if len(kind) > 2 and kind[1] == "signal" else None
+
+
+def reflex_posts(ids: list[str]) -> dict[str, datetime]:
+    """When the Reflex poster posted each of these signals (missing = it did not)."""
+    from src.lib.sources.reflex_posts import ReflexPostsDB
+    return ReflexPostsDB(_watchdog()._dotenv().get("REFLEX_POSTER_DEDUPE_DB_URL")).posted_at(ids)
+
+
+def live_times(items: list[dict], cfg: Settings) -> dict[str, datetime]:
+    ids = sorted({s for i in items if (s := signal_id(i))})
+    if cfg.timing != "after_post" or not ids:
+        return {}
+    try:
+        return reflex_posts(ids)
+    except Exception as e:  # noqa: BLE001 - the slots still work without it
+        _log("reflex_lookup_failed", error=f"{type(e).__name__}: {str(e)[:200]}")
+        return {}
+
+
+def due_time(item: dict, ch: str, cfg: Settings, live: dict, taken: set[str], now: datetime) -> str:
+    """Minutes after its own Reflex post while that is fresh, else the next free slot."""
+    posted = live.get(signal_id(item))
+    if not posted or now - posted > cfg.max_age:
+        return next_slot(cfg.slots[ch], taken, now)
+    due = max(posted + cfg.delay, now + LIVE_LEAD)
+    while any(abs(datetime.fromisoformat(t) - due) < cfg.delay for t in taken):
+        due += timedelta(minutes=1)             # e.g. the skit about the same signal
+    return _iso(due)
 
 
 def fingerprint(item: dict, ch: str) -> str:
@@ -242,8 +377,10 @@ def fingerprint(item: dict, ch: str) -> str:
                                      sort_keys=True).encode()).hexdigest()[:16]
 
 
-def post_input(item: dict, ch: str, channel_id: str, asset: str) -> dict:
+def post_input(item: dict, ch: str, channel_id: str, asset) -> dict:
     c, ai = item["channels"][ch], item["ai_generated"]
+    if CHANNELS[ch]["via"] == "postiz":
+        return {"channelId": channel_id, "text": c["text"], "media": asset}
     if ch == "tiktok":
         meta = {"tiktok": {"isAiGenerated": ai, "isBrandOrganic": bool(item.get("brand_organic", True)),
                            "isBrandedContent": False}}
@@ -258,7 +395,7 @@ def post_input(item: dict, ch: str, channel_id: str, asset: str) -> dict:
 
 
 # ------------------------------------------------------------------------ sync
-def follow_up(buf: Buffer, receipts: dict, now: datetime) -> None:
+def follow_up(backs: dict, receipts: dict, now: datetime) -> None:
     """After its slot, turn a 'scheduled' receipt into published (with the link) or failed."""
     for item_id, chans in receipts["items"].items():
         for ch, r in chans.items():
@@ -266,12 +403,12 @@ def follow_up(buf: Buffer, receipts: dict, now: datetime) -> None:
             if r["status"] == "creating":       # crashed between the receipt and Buffer's answer
                 r.update(status="unknown", error="stopped while sending to Buffer")
                 _write("receipts.json", receipts)
-                alert(f"{ch}: check Buffer for a video", f"{item_id}\nStopped while sending it. "
-                      "It may be queued in Buffer; it will not be sent again.")
+                alert(f"{ch}: check {r['via'].title()} for a video", f"{item_id}\nStopped while sending it. "
+                      "It may be queued there; it will not be sent again.")
             elif now > due and (r["status"] == "scheduled" or (
                     r["status"] == "published" and not r["url"] and now < due + timedelta(days=1))):
                 try:
-                    p = buf.post(r["post_id"])
+                    p = backs[r["via"]].post(r["post_id"])
                 except Exception as e:  # noqa: BLE001
                     _log("status_check_failed", item=item_id, channel=ch, error=str(e)[:200])
                     continue
@@ -286,10 +423,10 @@ def follow_up(buf: Buffer, receipts: dict, now: datetime) -> None:
                 elif now > due + timedelta(hours=2) and not r.get("late_alert"):
                     r["late_alert"] = True
                     _write("receipts.json", receipts)
-                    alert(f"{ch}: video still not published", f"{item_id}\nBuffer status: {p['status']}")
+                    alert(f"{ch}: video still not published", f"{item_id}\nStatus: {p['status']}")
 
 
-def cancel_undone(buf: Buffer, items: list[dict], receipts: dict, now: datetime) -> None:
+def cancel_undone(backs: dict, items: list[dict], receipts: dict, now: datetime) -> None:
     """Approval undone, or the item changed: take the queued post out of Buffer."""
     by_id = {i["item_id"]: i for i in items}
     for item_id, chans in list(receipts["items"].items()):
@@ -300,15 +437,15 @@ def cancel_undone(buf: Buffer, items: list[dict], receipts: dict, now: datetime)
             if item and not problem(item, ch) and fingerprint(item, ch) == r["fingerprint"]:
                 continue
             try:
-                if buf.post(r["post_id"])["status"] != "scheduled":
+                if backs[r["via"]].post(r["post_id"])["status"] != "scheduled":
                     continue                    # already going out; follow_up records it
-                buf.delete(r["post_id"])
+                backs[r["via"]].delete(r["post_id"])
             except Exception as e:  # noqa: BLE001 - keep the receipt: tried again on the next pass
                 _log("cancel_failed", item=item_id, channel=ch, error=str(e)[:300])
                 if not r.get("cancel_alert"):
                     r["cancel_alert"] = True
                     _write("receipts.json", receipts)
-                    alert(f"{ch}: could not cancel a video", f"{item_id}\nDelete it in Buffer before {r['at']}.")
+                    alert(f"{ch}: could not cancel a video", f"{item_id}\nDelete it in {r['via'].title()} before {r['at']}.")
                 continue
             del chans[ch]
             if not chans:
@@ -317,23 +454,28 @@ def cancel_undone(buf: Buffer, items: list[dict], receipts: dict, now: datetime)
             _log("cancelled", item=item_id, channel=ch, undone=item is None)
 
 
-def queue_new(buf: Buffer, items: list[dict], receipts: dict, now: datetime, warned: set) -> None:
-    org = chans = None
-    for ch in CHANNELS:
+def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, warned: set, cfg: Settings) -> None:
+    accounts: dict[str, tuple] = {}
+    live = None
+    for ch in cfg.channels:
+        via = CHANNELS[ch]["via"]
         for item in candidates(items, ch, receipts):
             mine = [c[ch] for c in receipts["items"].values() if ch in c]
             if sum(r["status"] in ("scheduled", "creating", "unknown") and datetime.fromisoformat(r["at"]) > now
                    for r in mine) >= MAX_QUEUED:
                 break                           # the rest go in as slots free up
             try:
-                org = org or buf.org()
-                chans = chans if chans is not None else buf.channels(org)
+                if via not in accounts:
+                    org = backs[via].org()
+                    accounts[via] = org, backs[via].channels(org)
+                org, chans = accounts[via]
                 target = find_channel(chans, ch)
                 if not target:
                     _log("not_connected", channel=ch)
                     break
                 mark = fingerprint(item, ch)
-                inp = post_input(item, ch, target["id"], buf.upload(org, Path(item["media"]["clip"])))
+                inp = post_input(item, ch, target["id"], backs[via].upload(org, Path(item["media"]["clip"])))
+                live = live if live is not None else live_times(items, cfg)
             except Exception as e:  # noqa: BLE001 - nothing sent yet: tried again on the next pass
                 _log("prepare_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
                 if (item["item_id"], ch) not in warned:
@@ -346,14 +488,14 @@ def queue_new(buf: Buffer, items: list[dict], receipts: dict, now: datetime, war
             if not fresh or problem(fresh, ch) or fingerprint(fresh, ch) != mark:
                 _log("changed_before_sending", item=item["item_id"], channel=ch)
                 continue
-            due = next_slot(ch, {r["due"] for r in mine}, _now())
+            due = due_time(item, ch, cfg, live, {r["due"] for r in mine}, _now())
             inp.update(mode="customScheduled", dueAt=due)
-            r = {"via": "buffer", "status": "creating", "post_id": None, "url": None,
+            r = {"via": via, "clip": item["media"]["clip"], "status": "creating", "post_id": None, "url": None,
                  "at": due.replace(".000Z", "+00:00"), "due": due, "fingerprint": mark}
             receipts["items"].setdefault(item["item_id"], {})[ch] = r
             _write("receipts.json", receipts)
             try:
-                r.update(post_id=buf.create(inp), status="scheduled")
+                r.update(post_id=backs[via].create(inp), status="scheduled")
                 _log("scheduled", item=item["item_id"], channel=ch, due=due, post_id=r["post_id"])
             except Rejected as e:
                 r.update(status="failed", error=str(e)[:300])
@@ -361,24 +503,47 @@ def queue_new(buf: Buffer, items: list[dict], receipts: dict, now: datetime, war
                 r.update(status="unknown", error=str(e)[:300])
             _write("receipts.json", receipts)
             if r["status"] == "failed":
-                alert(f"{ch}: Buffer refused a video", f"{item['item_id']}\n{r['error']}\nNot retried.")
+                alert(f"{ch}: {via.title()} refused a video", f"{item['item_id']}\n{r['error']}\nNot retried.")
                 break
             if r["status"] == "unknown":
-                alert(f"{ch}: check Buffer for a video", f"{item['item_id']}\n{r['error']}\n"
-                      "It may be queued in Buffer; it will not be sent again.")
+                alert(f"{ch}: check {via.title()} for a video", f"{item['item_id']}\n{r['error']}\n"
+                      "It may be queued there; it will not be sent again.")
                 break
 
 
-def sync(buf: Buffer, warned: set) -> None:
-    """Make Buffer match the feed. No Buffer calls when there is nothing to do."""
+def clean_up(receipts: dict, now: datetime, cfg: Settings) -> None:
+    """Delete a clip once it is published on every channel. Text, cover and manifest stay."""
+    if cfg.cleanup is None:
+        return
+    for item_id, chans in receipts["items"].items():
+        done = [chans.get(ch) for ch in cfg.channels]
+        if any(not r or r["status"] != "published" or r.get("cleaned") for r in done):
+            continue
+        if now < max(datetime.fromisoformat(r["at"]) for r in done) + cfg.cleanup:
+            continue
+        clip = Path(done[0]["clip"]).resolve()
+        if clip.name != "clip.mp4" or clip.parent.parent != FEED.parent.resolve():
+            _log("cleanup_refused", item=item_id, clip=str(clip))
+            continue
+        clip.unlink(missing_ok=True)
+        clip.with_name("voiceover.wav").unlink(missing_ok=True)
+        for r in done:
+            r["cleaned"] = True
+        _write("receipts.json", receipts)
+        _log("cleaned", item=item_id)
+
+
+def sync(backs: dict, warned: set, cfg: Settings) -> None:
+    """Make Buffer and Postiz match the feed. No calls to either when there is nothing to do."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with open(STATE_DIR / ".lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         receipts = _read("receipts.json", {"schema": "soljet.gtm_receipts/v1", "items": {}})
-        follow_up(buf, receipts, _now())
+        follow_up(backs, receipts, _now())
         items = load_feed()
-        cancel_undone(buf, items, receipts, _now())
-        queue_new(buf, items, receipts, _now(), warned)
+        cancel_undone(backs, items, receipts, _now())
+        queue_new(backs, items, receipts, _now(), warned, cfg)
+        clean_up(receipts, _now(), cfg)
 
 
 def watch() -> None:
@@ -390,7 +555,7 @@ def watch() -> None:
                 stamp = FEED.stat().st_mtime_ns
                 if stamp != seen or clock.monotonic() - last > REFRESH_S:
                     seen, last = stamp, clock.monotonic()
-                    sync(Buffer(_key()), warned)
+                    sync(backends(), warned, settings())
             else:
                 seen = None                     # switched back on: look at everything again
         except Exception as e:  # noqa: BLE001 - must never take trigger.py down
@@ -399,11 +564,11 @@ def watch() -> None:
 
 
 # ------------------------------------------------------------------------- CLI
-def _key() -> str:
-    key = _watchdog()._dotenv().get("BUFFER_KEY")
-    if not key:
+def backends() -> dict:
+    env = _watchdog()._dotenv()
+    if not env.get("BUFFER_KEY"):
         raise RuntimeError("BUFFER_KEY is not set in .env")
-    return key
+    return {"buffer": Buffer(env["BUFFER_KEY"]), "postiz": Postiz(env)}
 
 
 def switch(on: bool) -> None:
@@ -412,33 +577,36 @@ def switch(on: bool) -> None:
         check()
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         flag.touch()
-        print("ON: approved videos go to Buffer within seconds")
+        print("ON: approved videos are scheduled within seconds")
     else:
         flag.unlink(missing_ok=True)
-        print("OFF: nothing new goes to Buffer. Videos already queued there will still post; delete them in Buffer.")
+        print("OFF: nothing new is scheduled. Videos already queued in Buffer or Postiz will still post.")
 
 
 def check() -> None:
-    buf = Buffer(_key())
-    chans = buf.channels(buf.org())
-    for ch in CHANNELS:
-        hit = find_channel(chans, ch)
-        print(f"{ch:16} {'connected: ' + hit['name'] if hit else 'NOT connected in Buffer'}")
+    cfg, backs = settings(), backends()
+    chans = {via: b.channels(b.org()) for via, b in backs.items()}
+    print(f"timing: {cfg.timing}, {cfg.delay} after the post")
+    for ch in cfg.channels:
+        via = CHANNELS[ch]["via"]
+        hit = find_channel(chans[via], ch)
+        print(f"{ch:16} {via:7} {'connected: ' + hit['name'] if hit else 'NOT connected'}")
 
 
 def preview() -> None:
-    items, receipts, now = load_feed(), _read("receipts.json", {"items": {}}), _now()
-    print(f"{len(items)} approved item(s) in GTM's feed")
-    for ch in CHANNELS:
+    cfg, items, receipts, now = settings(), load_feed(), _read("receipts.json", {"items": {}}), _now()
+    live = live_times(items, cfg)
+    print(f"{len(items)} approved item(s) in GTM's feed; timing {cfg.timing}")
+    for ch in cfg.channels:
         taken = {c[ch]["due"] for c in receipts["items"].values() if ch in c}
-        print(f"\n== {ch}: next free slot {next_slot(ch, taken, now)}")
+        print(f"\n== {ch}: next free slot {next_slot(cfg.slots[ch], taken, now)}")
         for i in candidates(items, ch, receipts):
-            due = next_slot(ch, taken, now)
+            due = due_time(i, ch, cfg, live, taken, now)
             taken.add(due)
             print(due, i["item_id"], json.dumps(post_input(i, ch, "<channel>", "<clip>"), indent=1, ensure_ascii=False))
         for i in items:
             why = problem(i, ch)
-            if why:
+            if why and ch not in receipts["items"].get(i["item_id"], {}):
                 print(f"   skipped {i['item_id']}: {why}")
 
 
