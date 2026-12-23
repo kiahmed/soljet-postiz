@@ -251,7 +251,7 @@ gtm-buffer-check:   ## Show which Buffer accounts are connected (posts nothing)
 gtm-buffer-preview: ## Show the next video per channel and its exact text (posts nothing)
 	@$(PYTHON) bin/gtm_buffer_poster.py --preview
 
-gtm-buffer-up:      ## Turn ON automatic posting of approved GTM videos (5-min cron tick)
+gtm-buffer-up:      ## Turn ON posting of approved GTM videos (cron, 3 min before each slot)
 	@$(PYTHON) bin/gtm_buffer_poster.py --cron-install
 
 gtm-buffer-status:  ## What was posted, links, failures, cron on/off

@@ -58,6 +58,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(g, "FEED", out / "feed.json")
     monkeypatch.setattr(g, "STATE_DIR", tmp_path / "state")
     mails = []
+    monkeypatch.setattr(g, "_now", lambda: MON_9)
     monkeypatch.setattr(g, "alert", lambda s, b: mails.append(s))
 
     def feed(*items):
@@ -71,8 +72,8 @@ def receipts():
 
 
 def test_slots():
-    assert g.open_slot("tiktok", MON_9)
-    assert not g.open_slot("tiktok", MON_9.replace(hour=8, minute=59))
+    assert g.open_slot("tiktok", MON_9) and g.open_slot("tiktok", MON_9.replace(hour=8, minute=57))
+    assert not g.open_slot("tiktok", MON_9.replace(hour=8, minute=56))
     assert not g.open_slot("tiktok", MON_9.replace(hour=10, minute=0))
     assert not g.open_slot("tiktok", datetime(2026, 12, 29, 9, 5, tzinfo=g.ET))      # Tuesday
     assert g.open_slot("tiktok", datetime(2026, 12, 26, 17, 5, tzinfo=g.ET))         # Saturday
@@ -187,3 +188,38 @@ def test_youtube_and_instagram_input(env):
     assert y["metadata"]["youtube"]["categoryId"] == "27" and y["text"] == "d"
     assert g.post_input({**i, "ai_generated": True}, "instagram_reels", "c", "a")["metadata"]["instagram"] == {
         "type": "reel", "shouldShareToFeed": True, "isAiGenerated": True}
+
+
+def test_buffer_gets_the_exact_slot_time(env, monkeypatch):
+    out, feed, _ = env
+    feed(item(out, 1))
+    early = MON_9.replace(hour=8, minute=57)
+    monkeypatch.setattr(g, "_now", lambda: early)
+    b = Fake()
+    g.tick(b, early)
+    assert b.created[0]["mode"] == "customScheduled" and b.created[0]["dueAt"] == "2026-12-28T14:00:00.000Z"
+
+
+def test_cron_times():
+    assert g.cron_times() == ["57 8 * * 0,1", "57 11 * * *", "57 16 * * 6", "57 17 * * *"]
+
+
+def test_run_retries_then_waits_for_the_link(env, monkeypatch):
+    out, feed, mails = env
+    feed(item(out, 1))
+    b = Fake()
+    sleeps = []
+    monkeypatch.setattr(g.clock, "sleep", sleeps.append)
+
+    def flaky():
+        if b.uploads < 3:
+            raise OSError("net")
+    b.on_upload = flaky
+    g.run(b)
+    assert len(b.created) == 1 and sleeps == [60] * 3 and len(mails) == 1
+    assert receipts()["reflex:1"]["tiktok"]["url"] == "https://t/1"
+
+
+def test_run_with_nothing_approved_exits_at_once(env, monkeypatch):
+    monkeypatch.setattr(g.clock, "sleep", lambda s: pytest.fail("slept"))
+    g.run(Fake())

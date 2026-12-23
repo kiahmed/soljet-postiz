@@ -2,10 +2,10 @@
 """Post the GTM platform's approved Reflex videos through Buffer.
 
 TikTok, Instagram Reels and YouTube Shorts go straight from here to Buffer's
-API at posting time; Postiz is not involved. A 5-minute cron tick (--due) reads
-GTM's feed.json (only owner-approved items), and when a channel's slot is open
-picks one item, uploads its clip and publishes it immediately. Nothing waits in
-Buffer's queue, so undoing an approval before the slot is enough to stop it.
+API; Postiz is not involved. There is no scheduler or polling: cron starts this
+(--due) 3 minutes before each slot. It reads GTM's feed.json (only owner-approved
+items), picks one, uploads its clip, gives Buffer the exact posting time, waits
+for the link and exits. Undoing an approval before that run stops the post.
 
 Never posts twice: the receipt is written BEFORE createPost, and an unknown
 outcome (timeout, crash) is reported by email, not retried.
@@ -21,6 +21,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import time as clock
 import urllib.error
 import urllib.request
 from datetime import datetime, time, timedelta, timezone
@@ -35,7 +36,9 @@ CRON_TAG = "# gtm-buffer"
 API = "https://api.buffer.com"
 UPLOADS = "https://uploads.buffer.com/uploads"
 MAX_CLIP = 100 * 1024 * 1024          # Buffer's limit for a one-request upload
+LEAD = timedelta(minutes=3)           # cron starts this long before a slot
 WINDOW = timedelta(minutes=60)        # a slot missed by more than this is skipped
+TRIES = 5                             # upload attempts, a minute apart
 DAILY = range(7)
 MON, SAT, SUN = 0, 5, 6
 
@@ -54,6 +57,10 @@ YT_CATEGORIES = {"Education": "27", "People & Blogs": "22", "News & Politics": "
 
 class Rejected(Exception):
     """Buffer answered and refused: nothing was posted."""
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def _log(event: str, **kw) -> None:
@@ -211,9 +218,17 @@ def open_slot(ch: str, now: datetime) -> str | None:
     now = now.astimezone(ET)
     for day, at in CHANNELS[ch]["slots"]:
         start = datetime.combine(now.date(), at, ET)
-        if now.weekday() == day and start <= now < start + WINDOW:
+        if now.weekday() == day and start - LEAD <= now < start + WINDOW:
             return start.isoformat()
     return None
+
+
+def when(slot: str, now: datetime) -> dict:
+    """Buffer posts at the slot itself, or at once if we are running late."""
+    due = datetime.fromisoformat(slot).astimezone(timezone.utc)
+    if due - now < timedelta(seconds=30):
+        return {"mode": "shareNow"}
+    return {"mode": "customScheduled", "dueAt": due.strftime("%Y-%m-%dT%H:%M:%S.000Z")}
 
 
 def post_input(item: dict, ch: str, channel_id: str, asset: str) -> dict:
@@ -227,7 +242,7 @@ def post_input(item: dict, ch: str, channel_id: str, asset: str) -> dict:
         meta = {"youtube": {"type": "short", "title": c["title"], "privacy": "public", "madeForKids": False,
                             "categoryId": YT_CATEGORIES[c.get("category") or "Education"], "isAiGenerated": ai}}
     return {"channelId": channel_id, "text": c["description" if ch == "youtube_shorts" else "text"],
-            "mode": "shareNow", "schedulingType": "automatic", "needsApproval": False, "tagIds": [],
+            "schedulingType": "automatic", "needsApproval": False, "tagIds": [],
             "assets": [{"video": {"id": asset}}], "metadata": meta}
 
 
@@ -263,7 +278,9 @@ def follow_up(buf: Buffer, receipts: dict, now: datetime) -> None:
                     alert(f"{ch}: video still not published", f"{item_id}\nBuffer status: {p['status']}")
 
 
-def tick(buf: Buffer, now: datetime) -> None:
+def tick(buf: Buffer, now: datetime) -> bool:
+    """One pass over the channels. True = an upload failed, worth another try."""
+    again = False
     receipts = _read("receipts.json", {"schema": "soljet.gtm_receipts/v1", "items": {}})
     state = _read("state.json", {"slots": {}, "alerted": {}})
     follow_up(buf, receipts, now)
@@ -285,12 +302,13 @@ def tick(buf: Buffer, now: datetime) -> None:
             inp = post_input(item, ch, target["id"],
                              buf.upload(org, Path(item["media"]["clip"])))
         except Exception as e:  # noqa: BLE001 - nothing posted yet: retry next tick
+            again = True
             _log("prepare_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
             if state["alerted"].get(ch) != slot:
                 state["alerted"][ch] = slot
                 _write("state.json", state)
                 alert(f"{ch}: could not prepare a video",
-                      f"{item['item_id']}\n{str(e)[:300]}\nRetrying until the slot closes.")
+                      f"{item['item_id']}\n{str(e)[:300]}\nTrying a few more times.")
             continue
         # the upload took time: the owner may have undone or changed it meanwhile
         fresh = next((i for i in load_feed() if i["item_id"] == item["item_id"]), None)
@@ -304,6 +322,7 @@ def tick(buf: Buffer, now: datetime) -> None:
         state["slots"][ch] = slot
         _write("state.json", state)
         try:
+            inp.update(when(slot, _now()))
             r.update(post_id=buf.create(inp), status="sending")
             _log("sent_to_buffer", item=item["item_id"], channel=ch, post_id=r["post_id"])
         except Rejected as e:
@@ -316,6 +335,22 @@ def tick(buf: Buffer, now: datetime) -> None:
         elif r["status"] == "unknown":
             alert(f"{ch}: check whether a video posted",
                   f"{item['item_id']}\n{r['error']}\nLook in Buffer; it will not be retried.")
+    return again
+
+
+def run(buf: Buffer) -> None:
+    """What cron starts: post, then stay until Buffer reports the links (15 min at most)."""
+    for n in range(TRIES):
+        if n:
+            clock.sleep(60)
+        if not tick(buf, _now()):
+            break
+    for _ in range(15):
+        receipts = _read("receipts.json", {"items": {}})
+        if not any(r["status"] == "sending" for c in receipts["items"].values() for r in c.values()):
+            return
+        clock.sleep(60)
+        follow_up(buf, receipts, _now())
 
 
 # ------------------------------------------------------------------------- CLI
@@ -324,13 +359,26 @@ def _crontab() -> list[str]:
     return out.stdout.splitlines() if out.returncode == 0 else []
 
 
+def cron_times() -> list[str]:
+    """One crontab time per distinct slot time, LEAD earlier (no slot is near midnight)."""
+    days: dict[time, set[int]] = {}
+    for cfg in CHANNELS.values():
+        for day, at in cfg["slots"]:
+            days.setdefault((datetime.combine(datetime.min.date() + timedelta(1), at) - LEAD).time(),
+                            set()).add((day + 1) % 7)          # cron: Sunday = 0
+    return [f"{t.minute} {t.hour} * * {'*' if len(d) == 7 else ','.join(map(str, sorted(d)))}"
+            for t, d in sorted(days.items())]
+
+
 def set_cron(on: bool) -> None:
     lines = [ln for ln in _crontab() if CRON_TAG not in ln]
     if on:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         py = REPO_ROOT / ".venv" / "bin" / "python3"
-        lines.append(f"*/5 * * * * cd {REPO_ROOT} && flock -n {STATE_DIR}/.lock {py} {Path(__file__).resolve()} "
-                     f"--due >> {STATE_DIR}/cron.log 2>&1 {CRON_TAG}")
+        if datetime.now().astimezone().utcoffset() != datetime.now(ET).utcoffset():
+            raise SystemExit("this machine's clock is not on Eastern time; cron would miss the slots")
+        lines += [f"{t} cd {REPO_ROOT} && flock -w 1200 {STATE_DIR}/.lock {py} {Path(__file__).resolve()} "
+                  f"--due >> {STATE_DIR}/cron.log 2>&1 {CRON_TAG}" for t in cron_times()]
     subprocess.run(["crontab", "-"], input="\n".join(lines) + "\n", text=True, check=True)
     print("cron", "ON" if on else "OFF")
 
@@ -387,7 +435,7 @@ def main() -> None:
     if a.cron_install:
         check(buf)
         return set_cron(True)
-    tick(buf, datetime.now(timezone.utc))
+    run(buf)
 
 
 if __name__ == "__main__":
