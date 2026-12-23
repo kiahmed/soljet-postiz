@@ -248,6 +248,8 @@ def test_unreadable_feed_cancels_nothing(e):
 def test_watch_only_acts_when_on_and_when_the_feed_changed(e, monkeypatch):
     syncs, naps = [], []
     monkeypatch.setattr(g, "backends", dict)
+    asked = []
+    monkeypatch.setattr(g, "_reflex_db", lambda: type("D", (), {"posted_since": lambda self, d: asked.append(d) or {}})())
     monkeypatch.setattr(g, "settings", dict)
     monkeypatch.setattr(g, "sync", lambda b, w, c: syncs.append(1))
 
@@ -264,7 +266,7 @@ def test_watch_only_acts_when_on_and_when_the_feed_changed(e, monkeypatch):
     monkeypatch.setattr(g.clock, "sleep", nap)
     with pytest.raises(KeyboardInterrupt):
         g.watch()
-    assert naps == [0, 0, 1, 1, 1, 2, 2]
+    assert naps == [0, 0, 1, 1, 1, 2, 2] and asked == [3]
 
 
 def test_problems(e):
@@ -390,3 +392,14 @@ def test_x_post_has_no_link_reply_when_switched_off():
     assert rp.with_cta(NS(raw=raw, id="reflex", parent_id=None), "X", "Body #Reflex") == ["Body #Reflex\nSign-up link in bio"]
     assert "https://" in rp.with_cta(NS(raw=raw, id="reflex", parent_id=None), "LINKEDIN", "Body")[0]
     assert len(rp.with_cta(NS(raw={**raw, "REFLEX_X_LINK_REPLY": "true"}, id="reflex", parent_id=None), "X", "Body")) == 2
+
+
+def test_posted_signals_file(e):
+    t = datetime(2026, 12, 23, 14, 3, tzinfo=g.timezone.utc)
+    g.write_signals({"b": t, "a": t})
+    f = g.STATE_DIR / "posted_signals.json"
+    assert json.loads(f.read_text()) == {"schema": "soljet.posted_signals/v1", "items": {
+        "a": {"posted_at": "2026-12-23T14:03:00+00:00"}, "b": {"posted_at": "2026-12-23T14:03:00+00:00"}}}
+    before = f.stat().st_mtime_ns
+    g.write_signals({"a": t, "b": t})
+    assert f.stat().st_mtime_ns == before

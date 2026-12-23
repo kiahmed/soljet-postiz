@@ -18,7 +18,8 @@ published on every channel in GTM_VIDEO_CHANNELS.
 Never posts twice: the receipt is written BEFORE the post is created, and an
 unknown outcome (timeout, crash) is reported by email, not retried.
 
-Files, all in data/gtm_buffer/: receipts.json (GTM reads it), enabled (the
+Files, all in data/gtm_buffer/: receipts.json and posted_signals.json (GTM reads
+both; the second tells it which signals to make a live clip for), enabled (the
 on/off switch). Make targets: gtm-buffer-check / -preview / -up / -status / -down.
 """
 from __future__ import annotations
@@ -51,6 +52,7 @@ MIN_LEAD = timedelta(minutes=10)      # never aim at a slot closer than this
 LIVE_LEAD = timedelta(minutes=2)      # same, for a video that follows a live post
 MAX_QUEUED = 10                       # Buffer free plan, per channel
 WATCH_S = 10                          # how often the feed file's timestamp is looked at
+SIGNALS_S = 60                        # how often posted_signals.json is brought up to date
 REFRESH_S = 1800                      # links, failures, newly connected accounts, retries
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
@@ -341,10 +343,23 @@ def signal_id(item: dict) -> str | None:
     return kind[2] if len(kind) > 2 and kind[1] == "signal" else None
 
 
+def _reflex_db():
+    from src.lib.sources.reflex_posts import ReflexPostsDB
+    return ReflexPostsDB(_watchdog()._dotenv().get("REFLEX_POSTER_DEDUPE_DB_URL"))
+
+
 def reflex_posts(ids: list[str]) -> dict[str, datetime]:
     """When the Reflex poster posted each of these signals (missing = it did not)."""
-    from src.lib.sources.reflex_posts import ReflexPostsDB
-    return ReflexPostsDB(_watchdog()._dotenv().get("REFLEX_POSTER_DEDUPE_DB_URL")).posted_at(ids)
+    return _reflex_db().posted_at(ids)
+
+
+def write_signals(posted: dict[str, datetime]) -> None:
+    """posted_signals.json for GTM; rewritten only when something changed."""
+    data = {"schema": "soljet.posted_signals/v1",
+            "items": {i: {"posted_at": t.isoformat()} for i, t in sorted(posted.items())}}
+    if data != _read("posted_signals.json", {}):
+        _write("posted_signals.json", data)
+        _log("posted_signals", count=len(posted))
 
 
 def live_times(items: list[dict], cfg: Settings) -> dict[str, datetime]:
@@ -548,8 +563,14 @@ def sync(backs: dict, warned: set, cfg: Settings) -> None:
 
 def watch() -> None:
     """Runs forever inside trigger.py. Looks at the feed's timestamp; syncs when it changed."""
-    seen, last, warned = None, 0.0, set()
+    seen, last, warned, asked = None, 0.0, set(), None
     while True:
+        try:
+            if (STATE_DIR / "enabled").exists() and (asked is None or clock.monotonic() - asked > SIGNALS_S):
+                asked = clock.monotonic()
+                write_signals(_reflex_db().posted_since(3))
+        except Exception as e:  # noqa: BLE001 - next minute again
+            _log("signals_failed", error=f"{type(e).__name__}: {str(e)[:200]}")
         try:
             if (STATE_DIR / "enabled").exists() and FEED.exists():
                 stamp = FEED.stat().st_mtime_ns

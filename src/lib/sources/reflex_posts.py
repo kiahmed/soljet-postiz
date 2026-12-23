@@ -84,6 +84,13 @@ class ReflexPostsDB:
                           "where posted and episode_id::text = any(%s) group by 1", (episode_ids,))
         return dict(rows)
 
+    def posted_since(self, days: int) -> dict:
+        """{episode_id: time} for every signal posted in the last `days` days."""
+        rows = self._read(f"select episode_id::text, max(created_at) from {self.table} "
+                          "where posted and episode_id is not null "
+                          "and created_at >= now() - make_interval(days => %s) group by 1", (days,))
+        return dict(rows)
+
     @contextmanager
     def claim(self, post_id: int):
         """Yield (row, mark_posted) with the row locked for this transaction.
