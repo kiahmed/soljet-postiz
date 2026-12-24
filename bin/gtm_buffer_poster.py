@@ -8,9 +8,10 @@ uploads the clip and hands it over with a posting time; Buffer or Postiz holds
 it and posts it. Undoing or changing an approval deletes the queued post again.
 
 Posting time (GTM_VIDEO_* in products/facades/reflex_tier.config):
-  after_post  a video whose signal the Reflex poster just posted goes out
-              GTM_VIDEO_DELAY_MINUTES after that post; older videos use the slots
-  slots       every video takes its channel's next free slot
+  live  today's signal, or an intro: right after the approval, videos
+        GTM_VIDEO_SPACING_MINUTES apart
+  past  a signal or recap from an earlier day: its channel's next free slot,
+        and a signal's text says it is past performance, with the date
 
 A clip is deleted from GTM's outbox GTM_VIDEO_CLEANUP_HOURS after it is
 published on every channel in GTM_VIDEO_CHANNELS.
@@ -36,7 +37,7 @@ import sys
 import time as clock
 import urllib.error
 import urllib.request
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -49,7 +50,7 @@ API = "https://api.buffer.com"
 UPLOADS = "https://uploads.buffer.com/uploads"
 MAX_CLIP = 100 * 1024 * 1024          # Buffer's limit for a one-request upload
 MIN_LEAD = timedelta(minutes=10)      # never aim at a slot closer than this
-LIVE_LEAD = timedelta(minutes=2)      # same, for a video that follows a live post
+LIVE_LEAD = timedelta(minutes=2)      # same, for a live video
 MAX_QUEUED = 10                       # Buffer free plan, per channel
 WATCH_S = 10                          # how often the feed file's timestamp is looked at
 SIGNALS_S = 60                        # how often posted_signals.json is brought up to date
@@ -82,16 +83,14 @@ class Settings:
     def __init__(self, raw: dict):
         get = lambda k: str(raw.get("GTM_VIDEO_" + k) or "").strip()  # noqa: E731
         self.channels = [c.strip() for c in get("CHANNELS").split(",") if c.strip()]
-        self.timing = get("TIMING")
         self.ai_text = str(raw.get("REFLEX_AI_TEXT") or "").strip().lower() == "true"
         self.promo = str(raw.get("REFLEX_PROMO_TAGS") or "").split()
-        self.delay = timedelta(minutes=int(get("DELAY_MINUTES")))
-        self.max_age = timedelta(hours=float(get("MAX_AGE_HOURS")))
+        self.spacing = timedelta(minutes=int(get("SPACING_MINUTES")))
         self.cleanup = timedelta(hours=float(get("CLEANUP_HOURS"))) if get("CLEANUP_HOURS") else None
         self.slots = {c: self._slots(get("SLOTS_" + c.upper())) for c in self.channels}
         bad = [c for c in self.channels if c not in CHANNELS or not self.slots[c]]
-        if bad or self.timing not in ("after_post", "slots"):
-            raise RuntimeError(f"bad GTM_VIDEO_ config: timing {self.timing!r}, channels {bad}")
+        if bad:
+            raise RuntimeError(f"bad GTM_VIDEO_ config: channels {bad}")
 
     @staticmethod
     def _slots(text: str) -> list[tuple[int, time]]:
@@ -337,9 +336,12 @@ def problem(item: dict, ch: str) -> str | None:
 
 
 def candidates(items: list[dict], ch: str, receipts: dict) -> list[dict]:
-    """Not yet sent to this channel; Proof bucket first, then the newest approval."""
+    """Not yet sent to this channel. Live ones first, in the order they were approved;
+    then past ones, Proof bucket first, newest approval first."""
     ok = [i for i in items if ch not in receipts["items"].get(i["item_id"], {}) and not problem(i, ch)]
-    return sorted(ok, key=lambda i: (i.get("bucket") == "proof", i.get("approved_at") or ""), reverse=True)
+    live = sorted((i for i in ok if not is_past(i, _now())), key=lambda i: i.get("approved_at") or "")
+    ok = [i for i in ok if is_past(i, _now())]
+    return live + sorted(ok, key=lambda i: (i.get("bucket") == "proof", i.get("approved_at") or ""), reverse=True)
 
 
 def next_slot(slots: list, taken: set[str], now: datetime) -> str:
@@ -368,11 +370,6 @@ def _reflex_db():
     return ReflexPostsDB(_env().get("REFLEX_POSTER_DEDUPE_DB_URL"))
 
 
-def reflex_posts(ids: list[str]) -> dict[str, datetime]:
-    """When the Reflex poster posted each of these signals (missing = it did not)."""
-    return _reflex_db().posted_at(ids)
-
-
 def write_signals(posted: dict[str, datetime]) -> None:
     """posted_signals.json for GTM; rewritten only when something changed."""
     data = {"schema": "soljet.posted_signals/v1",
@@ -382,25 +379,27 @@ def write_signals(posted: dict[str, datetime]) -> None:
         _log("posted_signals", count=len(posted))
 
 
-def live_times(items: list[dict], cfg: Settings) -> dict[str, datetime]:
-    ids = sorted({s for i in items if (s := signal_id(i))})
-    if cfg.timing != "after_post" or not ids:
-        return {}
-    try:
-        return reflex_posts(ids)
-    except Exception as e:  # noqa: BLE001 - the slots still work without it
-        _log("reflex_lookup_failed", error=f"{type(e).__name__}: {str(e)[:200]}")
-        return {}
+def is_past(item: dict, now: datetime) -> bool:
+    """About an earlier day. Intros are about no day at all, so never past."""
+    if item["item_id"].startswith("reflex:intro:"):
+        return False
+    return item.get("day") != now.astimezone(ET).date().isoformat()
 
 
-def due_time(item: dict, ch: str, cfg: Settings, live: dict, taken: set[str], now: datetime) -> str:
-    """Minutes after its own Reflex post while that is fresh, else the next free slot."""
-    posted = live.get(signal_id(item))
-    if not posted or now - posted > cfg.max_age:
+def past_day(item: dict, now: datetime) -> date | None:
+    """The day to name in the text: only for a past signal."""
+    if signal_id(item) and item.get("day") and is_past(item, now):
+        return date.fromisoformat(item["day"])
+    return None
+
+
+def due_time(item: dict, ch: str, cfg: Settings, taken: set[str], now: datetime) -> str:
+    """Live: now, spaced from the channel's other videos. Past: the next free slot."""
+    if is_past(item, now):
         return next_slot(cfg.slots[ch], taken, now)
-    due = max(posted + cfg.delay, now + LIVE_LEAD)
-    while any(abs(datetime.fromisoformat(t) - due) < cfg.delay for t in taken):
-        due += timedelta(minutes=1)             # e.g. the skit about the same signal
+    due = now + LIVE_LEAD
+    while any(abs(datetime.fromisoformat(t) - due) < cfg.spacing for t in taken):
+        due += timedelta(minutes=1)
     return _iso(due)
 
 
@@ -465,35 +464,49 @@ def news_for(item: dict, seen: dict, ask: bool = True) -> dict | None:
         return None
 
 
-def with_news(item: dict, ch: str, news: dict | None, promo: list[str]) -> dict:
-    """The item with a "News hit" line on top and new hashtags at the end. Everything
-    between them (figures, link, disclosure) stays as approved."""
-    if not news:
+def with_news(item: dict, ch: str, news: dict | None, promo: list[str], day: date | None = None) -> dict:
+    """The item with a "News hit" line on top and new hashtags at the end; for a past
+    signal (`day`) also what day it was. Everything between them (figures, link,
+    disclosure) stays as approved."""
+    if not news and not day:
         return item
     from src.lib.news_text import pick_tags
     c = item["channels"][ch]
     field = "description" if ch == "youtube_shorts" else "text"
     m = re.search(r"(?:\s+#\w+)+\s*$", c[field])
-    body, old = (c[field][:m.start()], m.group().split()) if m else (c[field], [])
-    brand = ["#Reflex"] + (["#Shorts"] if ch == "youtube_shorts" else [])
-    tags = pick_tags(brand, news["tags"], promo, old, seed=int(hashlib.sha256(item["item_id"].encode()).hexdigest(), 16))
-    tags = tags[:len(brand) + 4]                # TikTok and Instagram allow five
+    body, tags = (c[field][:m.start()], m.group().split()) if m else (c[field], [])
+    if news:
+        brand = ["#Reflex"] + (["#Shorts"] if ch == "youtube_shorts" else [])
+        seed = int(hashlib.sha256(item["item_id"].encode()).hexdigest(), 16)
+        tags = pick_tags(brand, news["tags"], promo, tags, seed=seed)[:len(brand) + 4]   # TikTok, Instagram: five
 
-    def build(line: str, n: int) -> dict:
-        text = f"{line}{body}{' ' if ch == 'x' else chr(10) * 2}{' '.join(tags[:n])}"
-        new = {**c, field: text, "hashtags": tags[:n]}
-        title = f"{news['line']} | {c.get('title')}"
-        if ch == "youtube_shorts" and len(title) <= 100:
+    line = f"News hit: {news['line']}.\n" if news else ""
+    short = f"{day:%b} {day.day}: " if day else ""
+    n = len(tags)
+    if ch == "x":                               # little room: tags matter more than the line
+        long = f"Past Reflex performance, {short}" if day else line
+        tries = ([(long, k) for k in range(n, 1, -1)] + [(short, k) for k in range(n, 1, -1)]
+                 + [(long, 1), (short, 1), (short, 0)])
+    else:
+        when = (f"Past Reflex performance: on {day:%B} {day.day}, this news broke and Reflex detected it.\n"
+                if day else "")
+        tries = [(when + line, n), (when, n)]
+    title = c.get("title") or ""
+    titles = [f"{news['line']} | {title}"] if news else []
+    if day:
+        titles = ([f"Past Reflex performance, {short}{t}" for t in titles + [title]] + [short + title])
+    title = next((t for t in titles if len(t) <= 100), title)
+
+    for top, k in tries:
+        text = top + body + ((" " if ch == "x" else "\n\n") + " ".join(tags[:k]) if k else "")
+        new = {**c, field: text, "hashtags": tags[:k]}
+        if ch == "youtube_shorts":
             new["title"] = title
-        return {**item, "channels": {**item["channels"], ch: new}}
-
-    line = f"News hit: {news['line']}.\n"
-    # X has little room: a news tag and a promo tag matter more than the line
-    tries = [(line, n) for n in range(len(tags), 2, -1)] + [("", n) for n in range(len(tags), 1, -1)]
-    for t in tries:
-        new = build(*t)
+        new = {**item, "channels": {**item["channels"], ch: new}}
         if not problem(new, ch):
             return new
+    if day:                                     # never present an old signal as new
+        raise RuntimeError("no room for the date in the text")
     return item
 
 
@@ -559,7 +572,7 @@ def cancel_undone(backs: dict, items: list[dict], receipts: dict, now: datetime)
 
 def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, warned: set, cfg: Settings) -> None:
     accounts: dict[str, tuple] = {}
-    live, seen = None, {}
+    seen: dict = {}
     for item in items:                          # an approved video must never be skipped silently
         why = {ch: p for ch in cfg.channels
                if ch not in receipts["items"].get(item["item_id"], {}) and (p := problem(item, ch))}
@@ -588,10 +601,9 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                     _log("not_connected", channel=ch)
                     break
                 mark = fingerprint(item, ch)
-                worded = with_news(item, ch, news_for(item, seen), cfg.promo) if cfg.ai_text else item
+                worded = with_news(item, ch, news_for(item, seen) if cfg.ai_text else None, cfg.promo, past_day(item, _now()))
                 inp = post_input(worded, ch, target["id"], backs[via].upload(
                     org, STORE.clip_file(item) if STORE else Path(item["media"]["clip"])))
-                live = live if live is not None else live_times(items, cfg)
             except Exception as e:  # noqa: BLE001 - nothing sent yet: tried again on the next pass
                 _log("prepare_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
                 if (item["item_id"], ch) not in warned:
@@ -604,7 +616,7 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
             if not fresh or problem(fresh, ch) or fingerprint(fresh, ch) != mark:
                 _log("changed_before_sending", item=item["item_id"], channel=ch)
                 continue
-            due = due_time(item, ch, cfg, live, {r["due"] for r in mine}, _now())
+            due = due_time(item, ch, cfg, {r["due"] for r in mine}, _now())
             inp.update(mode="customScheduled", dueAt=due)
             r = {"via": via, "clip": item["media"]["clip"], "status": "creating", "post_id": None, "url": None,
                  "at": due.replace(".000Z", "+00:00"), "due": due, "fingerprint": mark}
@@ -721,7 +733,6 @@ def switch(on: bool) -> None:
 def check() -> None:
     cfg, backs = settings(), backends()
     chans = {via: b.channels(b.org()) for via, b in backs.items()}
-    print(f"timing: {cfg.timing}, {cfg.delay} after the post")
     for ch in cfg.channels:
         via = CHANNELS[ch]["via"]
         hit = find_channel(chans[via], ch)
@@ -730,16 +741,15 @@ def check() -> None:
 
 def preview() -> None:
     cfg, items, receipts, now = settings(), load_feed(), _read("receipts.json", {"items": {}}), _now()
-    live = live_times(items, cfg)
-    print(f"{len(items)} approved item(s) in GTM's feed; timing {cfg.timing}")
+    print(f"{len(items)} approved item(s) in GTM's feed")
     for ch in cfg.channels:
         taken = {c[ch]["due"] for c in receipts["items"].values() if ch in c}
         print(f"\n== {ch}: next free slot {next_slot(cfg.slots[ch], taken, now)}")
         for i in candidates(items, ch, receipts):
-            due = due_time(i, ch, cfg, live, taken, now)
+            due = due_time(i, ch, cfg, taken, now)
             taken.add(due)
-            if cfg.ai_text:                     # wording not written yet shows as GTM's
-                i = with_news(i, ch, news_for(i, {}, ask=False), cfg.promo)
+            # a headline line not written yet is left out here
+            i = with_news(i, ch, news_for(i, {}, ask=False) if cfg.ai_text else None, cfg.promo, past_day(i, now))
             print(due, i["item_id"], json.dumps(post_input(i, ch, "<channel>", "<clip>"), indent=1, ensure_ascii=False))
         for i in items:
             why = problem(i, ch)

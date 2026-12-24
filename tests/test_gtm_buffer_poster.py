@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bin import gtm_buffer_poster as g  # noqa: E402
 
 WED = datetime(2026, 12, 23, 10, 0, tzinfo=g.ET)
-RAW = {"GTM_VIDEO_TIMING": "after_post", "GTM_VIDEO_DELAY_MINUTES": "10", "GTM_VIDEO_MAX_AGE_HOURS": "3",
+RAW = {"GTM_VIDEO_SPACING_MINUTES": "5",
        "GTM_VIDEO_CHANNELS": "tiktok", "GTM_VIDEO_CLEANUP_HOURS": "24",
        "GTM_VIDEO_SLOTS_TIKTOK": "Mon 09:00, Sat 17:00, Sun 09:00",
        "GTM_VIDEO_SLOTS_LINKEDIN": "daily 10:00", "GTM_VIDEO_SLOTS_X": "daily 13:00"}
@@ -75,8 +75,7 @@ class Env:
         mp.setattr(g, "STATE_DIR", tmp / "state")
         mp.setattr(g, "alert", lambda s, b: self.mails.append(s))
         mp.setattr(g, "_now", lambda: self.now.astimezone(g.timezone.utc))
-        self.cfg, self.posted = g.Settings(RAW), {}
-        mp.setattr(g, "reflex_posts", lambda ids: {i: t for i, t in self.posted.items() if i in ids})
+        self.cfg = g.Settings(RAW)
         self.feed()
 
     def feed(self, *items):
@@ -292,45 +291,54 @@ def test_youtube_and_instagram_input(e):
         "type": "reel", "shouldShareToFeed": True, "isAiGenerated": True}
 
 
-def live(e, n=1, minutes_ago=0, suffix=""):
-    e.posted["ep"] = e.now - timedelta(minutes=minutes_ago)
-    return {**item(e.out, n), "item_id": "reflex:signal:ep" + suffix}
+def signal(e, n=1, day="2026-12-23", suffix="", **kw):
+    return {**item(e.out, n, **kw), "item_id": f"reflex:signal:ep{n}{suffix}", "day": day}
 
 
-def test_live_video_goes_ten_minutes_after_its_post(e):
-    e.feed(live(e, minutes_ago=4))
+def test_todays_signal_and_intros_go_out_on_approval(e):
+    e.feed(signal(e))
     e.sync()
-    assert e.due() == ["2026-12-23T15:06:00.000Z"]            # posted 9:56 ET
+    assert e.due() == ["2026-12-23T15:02:00.000Z"]            # it is 10:00 ET
+    e.buf.created.clear()
+    e.feed(signal(e), {**item(e.out, 2), "item_id": "reflex:intro:what", "day": "2026-12-01"})
+    e.sync()
+    assert e.due() == ["2026-12-23T15:07:00.000Z"]            # five minutes after the other
 
 
-def test_live_video_approved_late_goes_now_and_very_late_takes_a_slot(e):
-    e.feed(live(e, minutes_ago=60))
+def test_live_batch_is_spaced_in_approval_order_and_before_past_ones(e):
+    e.feed(signal(e, 1, at="2026-12-23T14:59:00+00:00"), signal(e, 2, at="2026-12-23T14:58:00+00:00"),
+           signal(e, 3, day="2026-12-22", at="2026-12-23T14:57:00+00:00"))
     e.sync()
-    e.feed()
-    e.sync()
-    e.feed(live(e, minutes_ago=181))
-    e.sync()
-    assert e.due() == ["2026-12-23T15:02:00.000Z", SAT_5PM]
+    assert [(c["text"].split()[-1], c["dueAt"]) for c in e.buf.created] == [
+        ("2", "2026-12-23T15:02:00.000Z"), ("1", "2026-12-23T15:07:00.000Z"), ("3", SAT_5PM)]
 
 
-def test_two_live_videos_are_spaced(e):
-    e.feed(live(e), live(e, 2, suffix=":skit-x"))
-    e.sync()
-    a, b = (datetime.fromisoformat(d) for d in e.due())
-    assert abs(a - b) == timedelta(minutes=10)
+def test_a_day_later_it_is_past_eastern_time(e):
+    i = signal(e)
+    assert not g.is_past(i, datetime(2026, 12, 23, 23, 59, tzinfo=g.ET))
+    assert g.is_past(i, datetime(2026, 12, 24, 0, 1, tzinfo=g.ET))
+    assert g.is_past({"item_id": "reflex:recap:a"}, WED)      # no day given: never rushed out as live
 
 
-def test_slots_mode_and_lookup_failure_use_the_slots(e, monkeypatch):
-    e.feed(live(e))
-    e.cfg.timing = "slots"
+def test_past_signal_says_so_with_its_date(e):
+    e.cfg = g.Settings({**RAW, "GTM_VIDEO_CHANNELS": "tiktok,x"})
+    e.feed(signal(e, day="2026-12-11"))
     e.sync()
-    e.feed()
-    e.sync()
-    e.cfg.timing = "after_post"
-    monkeypatch.setattr(g, "reflex_posts", lambda ids: 1 / 0)
-    e.feed(live(e))
-    e.sync()
-    assert e.due() == [SAT_5PM, SAT_5PM]
+    tt, x = (c["text"] for c in e.buf.created)
+    assert tt.startswith("Past Reflex performance: on December 11, this news broke and Reflex detected it.\n")
+    assert x.startswith("Past Reflex performance, Dec 11: ") and e.due()[0] == SAT_5PM
+
+
+def test_past_date_is_never_dropped(e):
+    i = signal(e, day="2026-12-11")
+    day = g.past_day(i, WED)
+    i["channels"]["x"]["text"] = "a" * 265 + " #Reflex #SPY"
+    assert g.with_news(i, "x", None, [], day)["channels"]["x"]["text"] == "Dec 11: " + "a" * 265
+    i["channels"]["x"]["text"] = "a" * 278
+    with pytest.raises(RuntimeError):
+        g.with_news(i, "x", None, [], day)
+    y = g.with_news(i, "youtube_shorts", {"line": "L", "tags": ["#A", "#B"]}, [], day)["channels"]["youtube_shorts"]
+    assert y["title"] == "Past Reflex performance, Dec 11: L | yt 1"
 
 
 def test_linkedin_and_x_go_through_postiz(e):
@@ -380,7 +388,7 @@ def test_failed_channel_keeps_the_clip(e):
 
 
 def test_bad_config_is_refused():
-    for k, v in (("TIMING", "x"), ("CHANNELS", "myspace"), ("SLOTS_TIKTOK", "")):
+    for k, v in (("SPACING_MINUTES", "x"), ("CHANNELS", "myspace"), ("SLOTS_TIKTOK", "")):
         with pytest.raises((RuntimeError, ValueError)):
             g.Settings({**RAW, "GTM_VIDEO_" + k: v})
 

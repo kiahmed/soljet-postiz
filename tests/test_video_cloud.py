@@ -15,10 +15,10 @@ URI = "gs://b/reflex/i1/clip.mp4"
 
 
 def msg(n=1, event="video_approved", at="2026-12-23T15:00:00.000001Z", clip=URI, text="hello", **data):
-    item = {"item_id": f"reflex:intro:{n}", "bucket": "proof", "approved_at": at, "ai_generated": False,
+    item = {"item_id": f"reflex:clip:{n}", "bucket": "proof", "approved_at": at, "ai_generated": False,
             "media": {"clip": clip}, "channels": {"tiktok": {"text": text, "issues": []}}}
     body = {"schema": "gtm.video/v1", "at": at, **({"item": item} if event == "video_approved" else {}), **data}
-    return {"message": {"attributes": {"product": "reflex", "event": event, "item_id": f"reflex:intro:{n}"},
+    return {"message": {"attributes": {"product": "reflex", "event": event, "item_id": f"reflex:clip:{n}"},
                         "data": base64.b64encode(json.dumps(body).encode()).decode()}}
 
 
@@ -43,7 +43,6 @@ class World:
         mp.setattr(g, "_now", lambda: self.now.astimezone(g.timezone.utc))
         mp.setattr(g, "backends", lambda: {"buffer": self.buf, "postiz": self.buf})
         mp.setattr(g, "settings", lambda: g.Settings({**RAW, "GTM_VIDEO_CLEANUP_HOURS": "0"}))
-        mp.setattr(g, "reflex_posts", lambda ids: {})
     # bucket
     def blob(self, name, generation=None): return Blob(self, name)
     def get_blob(self, name): return None if self.missing else Blob(self, name)
@@ -81,7 +80,7 @@ class World:
         self.rows[args[1]][1]["receipts"] = json.loads(args[0])
         return 1
 
-    def receipt(self, n=1): return self.rows[f"video:reflex:intro:{n}"][1].get("receipts", {}).get("tiktok")
+    def receipt(self, n=1): return self.rows[f"video:reflex:clip:{n}"][1].get("receipts", {}).get("tiktok")
 
 
 @pytest.fixture
@@ -92,7 +91,7 @@ def test_approval_schedules_and_redelivery_does_not_repeat_it(w):
     assert v.is_video(msg()) and v.handle(msg()) and v.handle(msg())
     assert [c["dueAt"] for c in w.buf.created] == [SAT_5PM]
     assert w.receipt()["status"] == "scheduled"
-    assert w.status["status/receipts.json"]["items"]["reflex:intro:1"]["tiktok"]["status"] == "scheduled"
+    assert w.status["status/receipts.json"]["items"]["reflex:clip:1"]["tiktok"]["status"] == "scheduled"
 
 
 def test_batch_gets_one_slot_each(w):
@@ -166,7 +165,7 @@ def test_no_receipt_saved_means_nothing_is_created(w, monkeypatch):
 def test_two_servers_at_once_create_it_only_once(w):
     """The lock connection dropped: another server queues the video while this one uploads it."""
     theirs = {"tiktok": {"status": "scheduled", "post_id": "theirs"}}
-    w.buf.on_upload = lambda: w.rows["video:reflex:intro:1"][1].update(receipts=theirs)
+    w.buf.on_upload = lambda: w.rows["video:reflex:clip:1"][1].update(receipts=theirs)
     v.handle(msg())
     assert not w.buf.created and w.receipt() == theirs["tiktok"]
 
@@ -183,9 +182,9 @@ def test_a_stale_pass_cannot_overwrite_receipts(w):
     v.save(msg())
     a, b = v.Store(), v.Store()
     ra, rb = a.read("receipts.json", {"items": {}}), b.read("receipts.json", {"items": {}})
-    ra["items"]["reflex:intro:1"] = {"tiktok": {"status": "creating"}}
+    ra["items"]["reflex:clip:1"] = {"tiktok": {"status": "creating"}}
     a.write("receipts.json", ra)
-    rb["items"]["reflex:intro:1"] = {"tiktok": {"status": "creating"}}
+    rb["items"]["reflex:clip:1"] = {"tiktok": {"status": "creating"}}
     with pytest.raises(RuntimeError):
         b.write("receipts.json", rb)
 
