@@ -68,6 +68,11 @@ CHANNELS = {
 YT_CATEGORIES = {"Education": "27", "People & Blogs": "22", "News & Politics": "25"}
 
 
+# None = GTM's outbox folder and data/gtm_buffer/ on this machine. In the cloud
+# bin/video_cloud.py puts its bucket + Supabase store here; the rules are the same.
+STORE = None
+
+
 class Rejected(Exception):
     """Buffer or Postiz answered and refused: nothing was posted."""
 
@@ -114,11 +119,15 @@ def _log(event: str, **kw) -> None:
 
 
 def _read(name: str, default: dict) -> dict:
+    if STORE:
+        return STORE.read(name, default)
     p = STATE_DIR / name
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else default
 
 
 def _write(name: str, data: dict) -> None:
+    if STORE:
+        return STORE.write(name, data)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = STATE_DIR / (name + ".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
@@ -136,12 +145,17 @@ def _watchdog():
     return mod
 
 
+def _env() -> dict:
+    """.env here; the service's own environment on Cloud Run."""
+    return {**os.environ, **_watchdog()._dotenv()}
+
+
 def alert(subject: str, body: str) -> None:
     """Same mailbox as the Postiz failure emails. Never breaks the run."""
     _log("alert", subject=subject, body=body)
     try:
         wd = _watchdog()
-        env = wd._dotenv()
+        env = _env()
         wd._send(env, wd._recipient("reflex", env), f"[Reflex videos] {subject}", body)
     except Exception as e:  # noqa: BLE001
         _log("alert_failed", error=type(e).__name__)
@@ -274,6 +288,8 @@ def find_channel(chans: list[dict], ch: str) -> dict | None:
 
 # ----------------------------------------------------------------- feed / pick
 def load_feed() -> list[dict]:
+    if STORE:
+        return STORE.items()
     f = json.loads(FEED.read_text(encoding="utf-8"))
     if f.get("schema") != "gtm.feed/v1":
         raise RuntimeError(f"unknown feed schema {f.get('schema')!r}")
@@ -310,6 +326,8 @@ def problem(item: dict, ch: str) -> str | None:
             return "X text over 280"
         if re.search(r"https?://|www\.|\b[\w-]+\.(com|trade|ai|io|net|org|co)\b", c["text"], re.I):
             return "link in the X text (X charges 13x for it)"
+    if STORE:
+        return STORE.clip_problem(item)
     clip = Path((item.get("media") or {}).get("clip") or "/nonexistent").resolve()
     if clip.suffix != ".mp4" or FEED.parent.resolve() not in clip.parents or not clip.is_file():
         return "clip missing"
@@ -347,7 +365,7 @@ def signal_id(item: dict) -> str | None:
 
 def _reflex_db():
     from src.lib.sources.reflex_posts import ReflexPostsDB
-    return ReflexPostsDB(_watchdog()._dotenv().get("REFLEX_POSTER_DEDUPE_DB_URL"))
+    return ReflexPostsDB(_env().get("REFLEX_POSTER_DEDUPE_DB_URL"))
 
 
 def reflex_posts(ids: list[str]) -> dict[str, datetime]:
@@ -388,9 +406,13 @@ def due_time(item: dict, ch: str, cfg: Settings, live: dict, taken: set[str], no
 
 def fingerprint(item: dict, ch: str) -> str:
     """Changes when anything that would be posted changes (text, flags, clip)."""
-    clip = Path(item["media"]["clip"])
-    st = clip.stat()
-    return hashlib.sha256(json.dumps([post_input(item, ch, "", ""), str(clip), st.st_size, int(st.st_mtime)],
+    if STORE:
+        mark = [item["media"]["clip"], item["media"]["generation"]]
+    else:
+        clip = Path(item["media"]["clip"])
+        st = clip.stat()
+        mark = [str(clip), st.st_size, int(st.st_mtime)]
+    return hashlib.sha256(json.dumps([post_input(item, ch, "", ""), *mark],
                                      sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -417,18 +439,22 @@ def news_for(item: dict, seen: dict, ask: bool = True) -> dict | None:
     news_text.json. `seen` lasts one sync: once every model has failed, the other
     videos in it keep GTM's wording instead of waiting again."""
     try:
-        facts = json.loads((Path(item["media"]["clip"]).parent / "manifest.json").read_text(encoding="utf-8"))["facts"]
-        head = " ".join(str(facts.get("headline") or "").split())
+        if STORE:
+            head = item.get("headline")
+        else:
+            head = json.loads((Path(item["media"]["clip"]).parent / "manifest.json").read_text(
+                encoding="utf-8"))["facts"].get("headline")
+        head = " ".join(str(head or "").split())
         if not head:
             return None
         saved = _read("news_text.json", {})
         if head in saved or seen.get("failed") or not ask:
             return saved.get(head)
         from src.lib import news_text
-        key = _watchdog()._dotenv().get("OPENROUTER_API_KEY")
+        key = _env().get("OPENROUTER_API_KEY")
         if key:
             os.environ.setdefault("OPENROUTER_API_KEY", key)
-        news = news_text.describe(head)
+        news = news_text.describe(head, budget_s=STORE.seconds_left() - 60 if STORE else None)
         if news:
             _write("news_text.json", {**saved, head: news})
         else:
@@ -534,9 +560,20 @@ def cancel_undone(backs: dict, items: list[dict], receipts: dict, now: datetime)
 def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, warned: set, cfg: Settings) -> None:
     accounts: dict[str, tuple] = {}
     live, seen = None, {}
+    for item in items:                          # an approved video must never be skipped silently
+        why = {ch: p for ch in cfg.channels
+               if ch not in receipts["items"].get(item["item_id"], {}) and (p := problem(item, ch))}
+        key = (item["item_id"], hashlib.sha256(json.dumps(why).encode()).hexdigest()[:8])
+        if why and key not in warned:
+            warned.add(key)
+            alert("approved video can't be posted", item["item_id"] + "\n"
+                  + "\n".join(f"{ch}: {p}" for ch, p in why.items()))
     for ch in cfg.channels:
         via = CHANNELS[ch]["via"]
         for item in candidates(items, ch, receipts):
+            if STORE and STORE.seconds_left() < 120:
+                _log("out_of_time", note="the rest go in on the next pass")
+                return
             mine = [c[ch] for c in receipts["items"].values() if ch in c]
             if sum(r["status"] in ("scheduled", "creating", "unknown") and datetime.fromisoformat(r["at"]) > now
                    for r in mine) >= MAX_QUEUED:
@@ -552,14 +589,15 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                     break
                 mark = fingerprint(item, ch)
                 worded = with_news(item, ch, news_for(item, seen), cfg.promo) if cfg.ai_text else item
-                inp = post_input(worded, ch, target["id"], backs[via].upload(org, Path(item["media"]["clip"])))
+                inp = post_input(worded, ch, target["id"], backs[via].upload(
+                    org, STORE.clip_file(item) if STORE else Path(item["media"]["clip"])))
                 live = live if live is not None else live_times(items, cfg)
             except Exception as e:  # noqa: BLE001 - nothing sent yet: tried again on the next pass
                 _log("prepare_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
                 if (item["item_id"], ch) not in warned:
                     warned.add((item["item_id"], ch))
                     alert(f"{ch}: could not upload a video",
-                          f"{item['item_id']}\n{str(e)[:300]}\nTrying again every 30 minutes.")
+                          f"{item['item_id']}\n{str(e)[:300]}\nIt will keep trying.")
                 break
             # the upload took time: the owner may have undone or changed it meanwhile
             fresh = next((i for i in load_feed() if i["item_id"] == item["item_id"]), None)
@@ -599,6 +637,13 @@ def clean_up(receipts: dict, now: datetime, cfg: Settings) -> None:
             continue
         if now < max(datetime.fromisoformat(r["at"]) for r in done) + cfg.cleanup:
             continue
+        if STORE:
+            STORE.delete_clip(done[0]["clip"])
+            for r in done:
+                r["cleaned"] = True
+            _write("receipts.json", receipts)
+            _log("cleaned", item=item_id)
+            continue
         clip = Path(done[0]["clip"]).resolve()
         if clip.name != "clip.mp4" or clip.parent.parent != FEED.parent.resolve():
             _log("cleanup_refused", item=item_id, clip=str(clip))
@@ -613,15 +658,21 @@ def clean_up(receipts: dict, now: datetime, cfg: Settings) -> None:
 
 def sync(backs: dict, warned: set, cfg: Settings) -> None:
     """Make Buffer and Postiz match the feed. No calls to either when there is nothing to do."""
+    if STORE:                                   # bin/video_cloud.py holds its own lock
+        return _sync(backs, warned, cfg)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with open(STATE_DIR / ".lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        receipts = _read("receipts.json", {"schema": "soljet.gtm_receipts/v1", "items": {}})
-        follow_up(backs, receipts, _now())
-        items = load_feed()
-        cancel_undone(backs, items, receipts, _now())
-        queue_new(backs, items, receipts, _now(), warned, cfg)
-        clean_up(receipts, _now(), cfg)
+        _sync(backs, warned, cfg)
+
+
+def _sync(backs: dict, warned, cfg: Settings) -> None:
+    receipts = _read("receipts.json", {"schema": "soljet.gtm_receipts/v1", "items": {}})
+    follow_up(backs, receipts, _now())
+    items = load_feed()
+    cancel_undone(backs, items, receipts, _now())
+    queue_new(backs, items, receipts, _now(), warned, cfg)
+    clean_up(receipts, _now(), cfg)
 
 
 def watch() -> None:
@@ -649,9 +700,9 @@ def watch() -> None:
 
 # ------------------------------------------------------------------------- CLI
 def backends() -> dict:
-    env = _watchdog()._dotenv()
+    env = _env()
     if not env.get("BUFFER_KEY"):
-        raise RuntimeError("BUFFER_KEY is not set in .env")
+        raise RuntimeError("BUFFER_KEY is not set")
     return {"buffer": Buffer(env["BUFFER_KEY"]), "postiz": Postiz(env)}
 
 

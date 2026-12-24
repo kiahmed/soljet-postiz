@@ -78,6 +78,10 @@ SUB="${SUB:-facades.reflex-signal-posts.postiz}"
 SECRET_POSTIZ="${POSTIZ_API_KEY_SECRET:-$(envget POSTIZ_API_KEY_SECRET)}"
 SECRET_POSTIZ="${SECRET_POSTIZ:-postiz-api-key}"
 SECRET_DEDUPE_DB="poster-dedupe-db-url-${PRODUCT}"
+SECRET_BUFFER="buffer-api-key"              # GTM videos (bin/video_cloud.py)
+SECRET_SMTP="poster-smtp-password"          # their failure emails
+VIDEO_BUCKET="${GTM_VIDEO_BUCKET:-${PROJECT}-gtm-videos}"
+VIDEO_JOB="${PRODUCT}-videos"
 SECRET_OPENROUTER="openrouter-api-key"      # headline wording (src/lib/news_text.py)
 
 run(){ if [ "${DRY:-}" = 1 ]; then printf '  + %s\n' "$*"; else "$@"; fi; }
@@ -107,7 +111,7 @@ ensure_sa(){
     2>/dev/null || echo "   (exists)"
   gc iam service-accounts add-iam-policy-binding "$RUNTIME_SA" \
     --member="serviceAccount:${DEPLOYER_SA}" --role="roles/iam.serviceAccountUser"
-  for s in "$SECRET_POSTIZ" "$SECRET_DEDUPE_DB" "$SECRET_OPENROUTER"; do
+  for s in "$SECRET_POSTIZ" "$SECRET_DEDUPE_DB" "$SECRET_OPENROUTER" "$SECRET_BUFFER" "$SECRET_SMTP"; do
     gc secrets add-iam-policy-binding "$s" \
       --member="serviceAccount:${RUNTIME_SA}" \
       --role="roles/secretmanager.secretAccessor" 2>/dev/null \
@@ -160,8 +164,8 @@ deploy_poster(){
     --no-allow-unauthenticated \
     --service-account="$RUNTIME_SA" \
     --memory=512Mi --cpu=1 --timeout=600 \
-    --set-env-vars="GCP_PROJECT=${PROJECT},REFLEX_PUBSUB_SUBSCRIPTION=${SUB},POSTIZ_API_URL=https://dev.arboryx.ai${chan_env}" \
-    --set-secrets="POSTIZ_API_KEY=${SECRET_POSTIZ}:latest,REFLEX_POSTER_DEDUPE_DB_URL=${SECRET_DEDUPE_DB}:latest,OPENROUTER_API_KEY=${SECRET_OPENROUTER}:latest"
+    --set-env-vars="GCP_PROJECT=${PROJECT},REFLEX_PUBSUB_SUBSCRIPTION=${SUB},POSTIZ_API_URL=https://dev.arboryx.ai,GTM_VIDEO_BUCKET=${VIDEO_BUCKET},SMTP_USER=$(envget SMTP_USER)${chan_env}" \
+    --set-secrets="POSTIZ_API_KEY=${SECRET_POSTIZ}:latest,REFLEX_POSTER_DEDUPE_DB_URL=${SECRET_DEDUPE_DB}:latest,OPENROUTER_API_KEY=${SECRET_OPENROUTER}:latest,BUFFER_KEY=${SECRET_BUFFER}:latest,SMTP_PASSWORD=${SECRET_SMTP}:latest"
   # Pub/Sub push (auth as RUNTIME_SA) invokes the poster:
   gc run services add-iam-policy-binding "$POSTER_SVC" --region="$REGION" \
     --member="serviceAccount:${RUNTIME_SA}" --role="roles/run.invoker"
@@ -232,6 +236,28 @@ deploy_recap_job(){
     --attempt-deadline=120s --max-retry-attempts=0
 }
 
+# GTM's approved videos: a private bucket (clips are deleted once posted; 30 days
+# at the latest), and a pass every 15 minutes for links, failures and leftovers.
+deploy_videos(){
+  local b="gs://$VIDEO_BUCKET" url verb=create life
+  echo "== GTM videos: $b + $VIDEO_JOB =="
+  gcloud storage buckets describe "$b" --project="$PROJECT" >/dev/null 2>&1 \
+    || gc storage buckets create "$b" --location="$REGION" --uniform-bucket-level-access --public-access-prevention
+  life="$(mktemp)"
+  echo '{"rule":[{"action":{"type":"Delete"},"condition":{"age":30,"matchesPrefix":["reflex/"]}}]}' > "$life"
+  gc storage buckets update "$b" --lifecycle-file="$life" --clear-soft-delete
+  rm -f "$life"
+  gc storage buckets add-iam-policy-binding "$b" \
+    --member="serviceAccount:${RUNTIME_SA}" --role="roles/storage.objectUser"
+  url="$(gcloud run services describe "$POSTER_SVC" --project="$PROJECT" --region="$REGION" --format='value(status.url)')"
+  gcloud scheduler jobs describe "$VIDEO_JOB" --project="$PROJECT" --location="$REGION" >/dev/null 2>&1 && verb=update
+  gc scheduler jobs "$verb" http "$VIDEO_JOB" --location="$REGION" \
+    --schedule="*/15 * * * *" --time-zone="America/New_York" \
+    --uri="${url}/videos" --http-method=POST \
+    --oidc-service-account-email="$RUNTIME_SA" --oidc-token-audience="$url" \
+    --attempt-deadline=600s --max-retry-attempts=0
+}
+
 # PULL subscription on Reflex's topic for local validation — `make
 # reflex-poster DRY=1 SUB=<this>`. Same filter. Idempotent.
 deploy_sub_local(){
@@ -254,6 +280,7 @@ case "$MODE" in
   --sub-local)   deploy_sub_local ;;
   --poster-only) deploy_poster ;;
   --pubsub-only) require_tier_ready; deploy_pubsub ;;
+  --videos-only) deploy_videos ;;
   --recap-only)  require_tier_ready; deploy_recap_job ;;
   all)           require_tier_ready; require_topic; ensure_sa; deploy_poster; deploy_pubsub; deploy_recap_job ;;
   *) echo "unknown mode $MODE"; exit 2 ;;

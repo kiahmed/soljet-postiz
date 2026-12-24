@@ -1,0 +1,192 @@
+"""Approved videos on Cloud Run: messages, order, locking, receipts. Database, bucket, Buffer are faked."""
+import base64
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from bin import gtm_buffer_poster as g, video_cloud as v  # noqa: E402
+from tests.test_gtm_buffer_poster import RAW, SAT_5PM, WED, Fake  # noqa: E402
+
+URI = "gs://b/reflex/i1/clip.mp4"
+
+
+def msg(n=1, event="video_approved", at="2026-12-23T15:00:00.000001Z", clip=URI, text="hello", **data):
+    item = {"item_id": f"reflex:intro:{n}", "bucket": "proof", "approved_at": at, "ai_generated": False,
+            "media": {"clip": clip}, "channels": {"tiktok": {"text": text, "issues": []}}}
+    body = {"schema": "gtm.video/v1", "at": at, **({"item": item} if event == "video_approved" else {}), **data}
+    return {"message": {"attributes": {"product": "reflex", "event": event, "item_id": f"reflex:intro:{n}"},
+                        "data": base64.b64encode(json.dumps(body).encode()).decode()}}
+
+
+class Blob:
+    def __init__(self, w, name): self.w, self.name, self.size, self.generation = w, name, 5, 1
+    def download_to_filename(self, p): Path(p).write_bytes(b"x")
+    def delete(self): self.w.deleted.append(self.name)
+    def upload_from_string(self, s, content_type): self.w.status[self.name] = json.loads(s)
+
+
+class World:
+    """The few SQL statements video_cloud uses, on a dict."""
+    def __init__(self, mp):
+        self.rows, self.marks, self.deleted, self.status, self.mails = {}, set(), [], {}, []
+        self.locked, self.missing, self.buf, self.now, self.down = False, False, Fake(), WED, False
+        mp.setenv("GTM_VIDEO_BUCKET", "b")
+        mp.setattr(v, "_sql", self.sql)
+        mp.setattr(v, "_db", lambda: self)
+        mp.setattr(v, "_bucket", lambda: self)
+        mp.setattr(g, "STORE", None)
+        mp.setattr(g, "alert", lambda s, b: self.mails.append(s))
+        mp.setattr(g, "_now", lambda: self.now.astimezone(g.timezone.utc))
+        mp.setattr(g, "backends", lambda: {"buffer": self.buf, "postiz": self.buf})
+        mp.setattr(g, "settings", lambda: g.Settings({**RAW, "GTM_VIDEO_CLEANUP_HOURS": "0"}))
+        mp.setattr(g, "reflex_posts", lambda ids: {})
+    # bucket
+    def blob(self, name, generation=None): return Blob(self, name)
+    def get_blob(self, name): return None if self.missing else Blob(self, name)
+    # connection holding the lock
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def cursor(self): return self
+    def close(self): pass
+    def execute(self, sql, args=()): assert "advisory" in sql
+    def fetchone(self): return (not self.locked,)
+
+    def sql(self, sql, args=(), fetch=False):
+        if self.down:
+            raise ConnectionError("db down")
+        if "markers" in sql:
+            if fetch:
+                return [(1,)] if args[0] in self.marks else []
+            return self.marks.add(args[0])
+        if sql.startswith("insert"):
+            key, state, meta = args[0], args[1], json.loads(args[2])
+            old = self.rows.get(key)
+            if old and not old[1]["at"] < meta["at"]:
+                return 0
+            self.rows[key] = (state, {**(old[1] if old else {}), **meta})
+            return 1
+        if "max(meta" in sql:
+            return [(max((m["seen_at"] for _, m in self.rows.values()), default=None),)]
+        if "'approved'" in sql:
+            return [(json.loads(json.dumps(m["item"])),) for s, m in self.rows.values() if s == "approved"]
+        if sql.startswith("select substr"):
+            return [(k[6:], json.loads(json.dumps(m))) for k, (_, m) in self.rows.items()]
+        assert "'receipts'" in sql, sql
+        if args[1] not in self.rows:
+            return 0
+        self.rows[args[1]][1]["receipts"] = json.loads(args[0])
+        return 1
+
+    def receipt(self, n=1): return self.rows[f"video:reflex:intro:{n}"][1].get("receipts", {}).get("tiktok")
+
+
+@pytest.fixture
+def w(monkeypatch): return World(monkeypatch)
+
+
+def test_approval_schedules_and_redelivery_does_not_repeat_it(w):
+    assert v.is_video(msg()) and v.handle(msg()) and v.handle(msg())
+    assert [c["dueAt"] for c in w.buf.created] == [SAT_5PM]
+    assert w.receipt()["status"] == "scheduled"
+    assert w.status["status/receipts.json"]["items"]["reflex:intro:1"]["tiktok"]["status"] == "scheduled"
+
+
+def test_batch_gets_one_slot_each(w):
+    for n in (1, 2, 3):
+        v.handle(msg(n))
+    assert len({c["dueAt"] for c in w.buf.created}) == 3
+
+
+def test_withdrawn_deletes_and_an_older_approval_stays_ignored(w):
+    v.handle(msg())
+    v.handle(msg(event="video_withdrawn", at="2026-12-23T15:05:00Z"))
+    assert w.buf.deleted == ["p1"] and not w.receipt()
+    v.handle(msg(at="2026-12-23T15:04:00Z"))
+    assert len(w.buf.created) == 1
+    v.handle(msg(at="2026-12-23T15:06:00Z"))
+    assert len(w.buf.created) == 2
+
+
+def test_changed_text_replaces_the_queued_post(w):
+    v.handle(msg())
+    v.handle(msg(at="2026-12-23T15:05:00Z", text="new"))
+    assert w.buf.deleted == ["p1"] and [c["text"] for c in w.buf.created] == ["hello", "new"]
+
+
+def test_message_during_a_pass_is_saved_and_left_to_it(w):
+    w.locked = True
+    assert v.handle(msg()) and not w.buf.created
+    w.locked = False
+    v.tick()
+    assert len(w.buf.created) == 1
+
+
+def test_running_pass_looks_again_for_what_arrived_meanwhile(w):
+    late = []
+    def upload():
+        if not late:
+            late.append(1)
+            v.save(msg(2))
+    w.buf.on_upload = upload
+    v.handle(msg(1))
+    assert len(w.buf.created) == 2
+
+
+@pytest.mark.parametrize("clip", ["gs://other/reflex/i1/clip.mp4", "gs://b/status/receipts.json", "/etc/passwd",
+                                  "gs://b/reflex/../x/clip.mp4", "gs://b/reflex/a/b/clip.mp4"])
+def test_only_clips_in_our_bucket(w, clip):
+    assert v.handle(msg(clip=clip)) and not w.rows and w.mails == ["unreadable video message"]
+
+
+def test_bad_message_is_mailed_not_retried(w):
+    assert v.handle(msg(schema="x")) and v.handle({"message": {"attributes": {"event": "video_approved"}}})
+    assert len(w.mails) == 2
+
+
+def test_database_down_asks_for_redelivery(w):
+    w.down = True
+    assert v.handle(msg()) is False and not w.buf.created
+
+
+def test_no_receipt_saved_means_nothing_is_created(w, monkeypatch):
+    real = w.sql
+    def sql(q, args=(), fetch=False):
+        if "'receipts'" in q:
+            raise ConnectionError("gone")
+        return real(q, args, fetch)
+    monkeypatch.setattr(v, "_sql", sql)
+    v.handle(msg())
+    assert not w.buf.created
+
+
+def test_missing_clip_is_mailed_once(w):
+    w.missing = True
+    v.handle(msg())
+    v.tick()
+    assert not w.buf.created and len(w.mails) == len(set(w.mails))
+
+
+def test_clip_is_deleted_once_posted(w):
+    v.handle(msg())
+    assert not w.deleted
+    w.buf.state.update(status="sent", externalLink="https://t/1", sentAt="2026-12-26T22:00:05+00:00")
+    w.now = datetime(2026, 12, 26, 17, 2, tzinfo=g.ET)
+    v.tick()
+    assert w.deleted == ["reflex/i1/clip.mp4"] and w.receipt()["url"] == "https://t/1"
+    v.tick()
+    assert len(w.deleted) == 1 and len(w.buf.created) == 1
+
+
+def test_routes(w, monkeypatch):
+    pytest.importorskip("flask")
+    from bin import reflex_poster as rp
+    c = rp.build_app(None, None, mode="now", dry_run=False).test_client()
+    assert c.post("/", json=msg()).status_code == 204 and len(w.buf.created) == 1
+    w.down = True
+    assert c.post("/", json=msg(2)).status_code == 503
+    monkeypatch.delenv("GTM_VIDEO_BUCKET")
+    assert c.post("/", json=msg(2)).status_code == 204

@@ -12,6 +12,7 @@ RUN pip install --no-cache-dir \
 COPY bin/ bin/
 COPY src/ src/
 COPY products/ products/
+COPY ops/scheduler/watchdog.py ops/scheduler/watchdog.py
 
 ENV PYTHONPATH=/app PORT=8080 REFLEX_POSTER_MODE=now PYTHONUNBUFFERED=1
 # gunicorn (not Flask's dev server) so app logs reach Cloud Logging on stdout.
