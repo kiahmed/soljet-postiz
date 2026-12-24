@@ -229,7 +229,7 @@ def test_publish_error_is_mailed_once(e):
 
 
 def test_never_more_than_ten_queued(e):
-    e.feed(*[item(e.out, n) for n in range(12)])
+    e.feed(*[signal(e, n) for n in range(12)])       # live ones may use every place
     e.sync()
     e.sync()
     assert len(e.buf.created) == 10 and len(set(e.due())) == 10
@@ -329,7 +329,7 @@ def test_past_signal_says_so_with_its_date(e):
     assert x.startswith("Past Reflex performance, Dec 11: ") and e.due()[0] == SAT_5PM
 
 
-@pytest.mark.parametrize("bad", [{"day": "Dec 11"}, {"text": "a" * 2200}])
+@pytest.mark.parametrize("bad", [{"day": "Dec 11"}, {"day": None}, {"text": "a" * 2200}])
 def test_a_bad_text_holds_up_nobody_else(e, bad):
     a, b = signal(e, 1, day=bad.get("day", "2026-12-11")), signal(e, 2, day="2026-12-11", at="2026-12-01T00:00:00+00:00")
     a["channels"]["tiktok"]["text"] = bad.get("text", "tt 1")
@@ -337,6 +337,25 @@ def test_a_bad_text_holds_up_nobody_else(e, bad):
     e.sync()
     e.sync()
     assert [c["text"].split()[-1] for c in e.buf.created] == ["2"] and len(e.mails) == 1
+
+
+def test_midnight_during_the_upload_still_gets_the_date(e):
+    e.now = datetime(2026, 12, 23, 23, 58, tzinfo=g.ET)
+    e.buf.on_upload = lambda: setattr(e, "now", datetime(2026, 12, 24, 0, 1, tzinfo=g.ET))
+    e.feed(signal(e))
+    e.sync()
+    assert e.buf.created[0]["text"].startswith("Past Reflex performance: on December 23")
+    assert e.due() == [SAT_5PM]
+
+
+def test_two_places_stay_free_for_live_videos(e):
+    past = [signal(e, n, day="2026-12-11") for n in range(1, 13)]
+    e.feed(*past)
+    e.sync()
+    assert len(e.buf.created) == 8
+    e.feed(*past, *(signal(e, n) for n in range(20, 24)))
+    e.sync()
+    assert len(e.buf.created) == 10 and e.due()[8] == "2026-12-23T15:02:00.000Z"
 
 
 def test_past_date_is_never_dropped(e):

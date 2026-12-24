@@ -52,6 +52,7 @@ MAX_CLIP = 100 * 1024 * 1024          # Buffer's limit for a one-request upload
 MIN_LEAD = timedelta(minutes=10)      # never aim at a slot closer than this
 LIVE_LEAD = timedelta(minutes=2)      # same, for a live video
 MAX_QUEUED = 10                       # Buffer free plan, per channel
+LIVE_ROOM = 2                         # of those, kept free for live videos
 WATCH_S = 10                          # how often the feed file's timestamp is looked at
 SIGNALS_S = 60                        # how often posted_signals.json is brought up to date
 REFRESH_S = 1800                      # links, failures, newly connected accounts, retries
@@ -387,10 +388,14 @@ def is_past(item: dict, now: datetime) -> bool:
 
 
 def past_day(item: dict, now: datetime) -> date | None:
-    """The day to name in the text: only for a past signal."""
-    if signal_id(item) and item.get("day") and is_past(item, now):
-        return date.fromisoformat(item["day"])
-    return None
+    """The day to name in the text: only for a past signal. Raises when that day is
+    missing or unreadable: an old signal is never posted without its date."""
+    if not signal_id(item) or not is_past(item, now):
+        return None
+    try:
+        return date.fromisoformat(item.get("day"))
+    except (TypeError, ValueError):
+        raise ValueError(f"a past signal without a usable day: {item.get('day')!r}") from None
 
 
 def due_time(item: dict, ch: str, cfg: Settings, taken: set[str], now: datetime) -> str:
@@ -589,11 +594,11 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 return
             mine = [c[ch] for c in receipts["items"].values() if ch in c]
             if sum(r["status"] in ("scheduled", "creating", "unknown") and datetime.fromisoformat(r["at"]) > now
-                   for r in mine) >= MAX_QUEUED:
+                   for r in mine) >= MAX_QUEUED - (LIVE_ROOM if is_past(item, _now()) else 0):
                 break                           # the rest go in as slots free up
             try:
-                worded = with_news(item, ch, news_for(item, seen) if cfg.ai_text else None, cfg.promo,
-                                   past_day(item, _now()))
+                news = news_for(item, seen) if cfg.ai_text else None
+                with_news(item, ch, news, cfg.promo, past_day(item, _now()))    # usable? before the upload
             except Exception as e:  # noqa: BLE001 - this video only; the ones behind it still go
                 _log("wording_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
                 if (item["item_id"], ch, "text") not in warned:
@@ -610,8 +615,7 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                     _log("not_connected", channel=ch)
                     break
                 mark = fingerprint(item, ch)
-                inp = post_input(worded, ch, target["id"], backs[via].upload(
-                    org, STORE.clip_file(item) if STORE else Path(item["media"]["clip"])))
+                asset = backs[via].upload(org, STORE.clip_file(item) if STORE else Path(item["media"]["clip"]))
             except Exception as e:  # noqa: BLE001 - nothing sent yet: tried again on the next pass
                 _log("prepare_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
                 if (item["item_id"], ch) not in warned:
@@ -624,7 +628,14 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
             if not fresh or problem(fresh, ch) or fingerprint(fresh, ch) != mark:
                 _log("changed_before_sending", item=item["item_id"], channel=ch)
                 continue
-            due = due_time(item, ch, cfg, {r["due"] for r in mine}, _now())
+            now = _now()                        # one clock for text and time: midnight may have passed
+            try:
+                worded = with_news(item, ch, news, cfg.promo, past_day(item, now))
+            except Exception as e:  # noqa: BLE001 - the next pass mails it
+                _log("wording_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
+                continue
+            inp = post_input(worded, ch, target["id"], asset)
+            due = due_time(item, ch, cfg, {r["due"] for r in mine}, now)
             inp.update(mode="customScheduled", dueAt=due)
             r = {"via": via, "clip": item["media"]["clip"], "status": "creating", "post_id": None, "url": None,
                  "at": due.replace(".000Z", "+00:00"), "due": due, "fingerprint": mark}
