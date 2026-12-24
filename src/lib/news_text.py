@@ -26,6 +26,9 @@ TOPICS = {t.lower() for t in """FOMC Fed FederalReserve InterestRates MonetaryPo
  Semiconductors ExportControls TechStocks BigTech Earnings Banks Housing RetailSales ConsumerSpending""".split()}
 # Neutral words a tag may add to words that are in the headline (#BusanTradeDeal).
 FILLER = {"us", "trade", "policy", "secretary", "president", "economy", "talks", "data", "the", "of", "and"}
+# Market calls and predictions: only if the headline says it itself.
+CALLS = re.compile(r"\b(rall|crash|soar|surg|plung|tank|boom|jump|spik|slump|tumbl|coming|will\b|expect|imminent|"
+                   r"bull|bear)\w*", re.I)
 COMMON = {"a", "an", "the", "and", "or", "of", "in", "on", "to", "for", "with", "as", "by", "at", "from", "its",
           "is", "are", "was", "after", "over", "than", "us", "u.s", "news", "hit", "hits", "market", "markets"}
 
@@ -87,6 +90,9 @@ def check(answer: str, headline: str) -> dict:
     nums += [f"{float(n):.{p}f}" for n in nums if "." in n for p in (1, 2)]
     if set(re.findall(r"\d+(?:\.\d+)?", line)) - set(nums):
         raise ValueError(f"number not in the headline: {line!r}")
+    for m in CALLS.finditer(line):
+        if m.group(1).lower() not in head:
+            raise ValueError(f"market call not in the headline: {m.group()!r}")
     words = _stems(line) - {c[:5] for c in COMMON}
     if not words or len(words - _stems(headline)) > len(words) / 3:
         raise ValueError(f"line strays from the headline: {line!r}")

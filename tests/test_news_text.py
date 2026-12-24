@@ -27,7 +27,7 @@ def test_good_answer():
                                   "See reflex.trade on China chip tariffs", "Short", "Powell warns on China chip tariffs",
                                   "Markets crash hard as investors panic everywhere", "x" * 90,
                                   "China chip tariffs to rise, see bit.ly/fedx", "China chip tariffs t.co", "China chips a/b",
-                                  "Powell: tariffs on China chips to rise 25%", "NVDA tariffs on China chips to rise"])
+                                  "Powell: tariffs on China chips to rise 25%", "Tariffs on China chips to rise 25%, rally coming", "NVDA tariffs on China chips to rise"])
 def test_bad_line_refused(line):
     with pytest.raises(ValueError):
         nt.check(ans(line), HEAD)
