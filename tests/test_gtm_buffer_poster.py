@@ -1,6 +1,7 @@
 """GTM videos -> Buffer: slots, undo, and never posting twice. Buffer is faked."""
 import copy
 import json
+import re
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -97,7 +98,7 @@ def test_approved_videos_take_the_next_free_slots_proof_first(e):
            item(e.out, 3, bucket="other", at="2026-12-24T11:00:00+00:00"))
     for _ in range(3):
         e.sync()
-    assert [(c["text"], c["dueAt"]) for c in e.buf.created] == [
+    assert [(c["text"].split("\n")[0], c["dueAt"]) for c in e.buf.created] == [
         ("tt 2", SAT_5PM), ("tt 1", SUN_9AM), ("tt 3", MON_9AM)]
     assert e.buf.created[0]["mode"] == "customScheduled"
     assert e.buf.created[0]["metadata"]["tiktok"] == {"isAiGenerated": False, "isBrandOrganic": True,
@@ -131,7 +132,7 @@ def test_changed_text_replaces_the_queued_post(e):
     i["channels"]["tiktok"]["text"] = "new"
     e.feed(i)
     e.sync()
-    assert e.buf.deleted == ["p1"] and [c["text"] for c in e.buf.created] == ["tt 1", "new"]
+    assert e.buf.deleted == ["p1"] and [c["text"].split("\n")[0] for c in e.buf.created] == ["tt 1", "new"]
 
 
 def test_failed_cancel_keeps_the_receipt_and_mails_once(e):
@@ -292,7 +293,15 @@ def test_youtube_and_instagram_input(e):
 
 
 def signal(e, n=1, day="2026-12-23", suffix="", **kw):
-    return {**item(e.out, n, **kw), "item_id": f"reflex:signal:ep{n}{suffix}", "day": day}
+    return {**item(e.out, n, **kw), "item_id": f"reflex:signal:ep{n}{suffix}", "day": day,
+            "facts": {**FACTS, "headline": f"News number {n}"}}
+
+
+FACTS = {"headline_time": "9:51:43 AM ET", "ticker": "QQQ", "side": "calls", "direction": "bullish", "gain_value": 268.97,
+         "minutes": "17", "call_s": "17", "confirm_s": "57", "entry_premium": "0.29", "peak_premium": "1.07"}
+
+
+def number(c): return re.search(r"News number (\d+)", c["text"]).group(1)
 
 
 def test_todays_signal_and_intros_go_out_on_approval(e):
@@ -309,7 +318,7 @@ def test_live_batch_is_spaced_in_approval_order_and_before_past_ones(e):
     e.feed(signal(e, 1, at="2026-12-23T14:59:00+00:00"), signal(e, 2, at="2026-12-23T14:58:00+00:00"),
            signal(e, 3, day="2026-12-22", at="2026-12-23T14:57:00+00:00"))
     e.sync()
-    assert [(c["text"].split()[-1], c["dueAt"]) for c in e.buf.created] == [
+    assert [(number(c), c["dueAt"]) for c in e.buf.created] == [
         ("2", "2026-12-23T15:02:00.000Z"), ("1", "2026-12-23T15:07:00.000Z"), ("3", SAT_5PM)]
 
 
@@ -325,18 +334,18 @@ def test_past_signal_says_so_with_its_date(e):
     e.feed(signal(e, day="2026-12-11"))
     e.sync()
     tt, x = (c["text"] for c in e.buf.created)
-    assert tt.startswith("Past Reflex performance: on December 11, this news broke and Reflex detected it.\n")
-    assert x.startswith("Past Reflex performance, Dec 11: ") and e.due()[0] == SAT_5PM
+    assert tt.startswith("Past Reflex performance\n🟢 Friday, December 11, 9:51 AM ET: News number 1.\n")
+    assert x.startswith("Past Reflex performance\n🟢 Dec 11, 9:51 AM ET: News number 1.\n") and e.due()[0] == SAT_5PM
 
 
-@pytest.mark.parametrize("bad", [{"day": "Dec 11"}, {"day": None}, {"text": "a" * 2200}])
+@pytest.mark.parametrize("bad", [{"day": "Dec 11"}, {"day": None}, {"facts": {"headline": "no figures"}}])
 def test_a_bad_text_holds_up_nobody_else(e, bad):
     a, b = signal(e, 1, day=bad.get("day", "2026-12-11")), signal(e, 2, day="2026-12-11", at="2026-12-01T00:00:00+00:00")
-    a["channels"]["tiktok"]["text"] = bad.get("text", "tt 1")
+    a.update(facts=bad.get("facts", a["facts"]))
     e.feed(a, b)
     e.sync()
     e.sync()
-    assert [c["text"].split()[-1] for c in e.buf.created] == ["2"] and len(e.mails) == 1
+    assert [number(c) for c in e.buf.created] == ["2"] and len(e.mails) == 1
 
 
 def test_midnight_during_the_upload_still_gets_the_date(e):
@@ -344,7 +353,7 @@ def test_midnight_during_the_upload_still_gets_the_date(e):
     e.buf.on_upload = lambda: setattr(e, "now", datetime(2026, 12, 24, 0, 1, tzinfo=g.ET))
     e.feed(signal(e))
     e.sync()
-    assert e.buf.created[0]["text"].startswith("Past Reflex performance: on December 23")
+    assert e.buf.created[0]["text"].startswith("Past Reflex performance\n🟢 Wednesday, December 23, ")
     assert e.due() == [SAT_5PM]
 
 
@@ -358,16 +367,36 @@ def test_two_places_stay_free_for_live_videos(e):
     assert len(e.buf.created) == 10 and e.due()[8] == "2026-12-23T15:02:00.000Z"
 
 
-def test_past_date_is_never_dropped(e):
-    i = signal(e, day="2026-12-11")
-    day = g.past_day(i, WED)
-    i["channels"]["x"]["text"] = "a" * 265 + " #Reflex #SPY"
-    assert g.with_news(i, "x", None, [], day)["channels"]["x"]["text"] == "Dec 11: " + "a" * 265
-    i["channels"]["x"]["text"] = "a" * 278
-    with pytest.raises(RuntimeError):
-        g.with_news(i, "x", None, [], day)
-    y = g.with_news(i, "youtube_shorts", {"line": "L", "tags": ["#A", "#B"]}, [], day)["channels"]["youtube_shorts"]
-    assert y["title"] == "Past Reflex performance, Dec 11: L | yt 1"
+def test_approved_text_is_posted_word_for_word(e):
+    i = {**signal(e, day="2026-12-11"), "final": {"tiktok": {"text": "Exactly this. #Reflex"}}}
+    e.feed(i)
+    e.sync()
+    assert [c["text"] for c in e.buf.created] == ["Exactly this. #Reflex"]
+
+
+def test_drafts_show_the_board_what_will_post(e, monkeypatch):
+    def manifest(n, status, facts):
+        (e.out / f"m{n}").mkdir()
+        (e.out / f"m{n}" / "clip.mp4").write_bytes(b"x")
+        (e.out / f"m{n}" / "manifest.json").write_text(json.dumps({
+            "item_id": f"reflex:signal:m{n}", "status": status, "facts": facts,
+            "media": [{"path": "clip.mp4", "role": "clip"}],
+            "channels": item(e.out, n)["channels"]}))
+    good = {**FACTS, "day": "2026-12-23", "headline": "News number 1"}
+    manifest(1, "needs_review", good)
+    manifest(2, "approved", good)
+    manifest(3, "needs_review", {"day": "2026-12-23", "headline": "no figures"})
+    cfg = g.Settings({**RAW, "GTM_VIDEO_CHANNELS": "tiktok,x"})
+    g.write_drafts(cfg, {})
+    d = g._read("drafts.json", {})["items"]
+    assert set(d) == {"reflex:signal:m1", "reflex:signal:m3"} and set(d["reflex:signal:m3"]["errors"]) == {"tiktok", "x"}
+    e.feed({**signal(e, suffix=""), "item_id": "reflex:signal:m1", "facts": good})
+    e.cfg = cfg
+    e.sync()
+    assert e.buf.created[0]["text"] == d["reflex:signal:m1"]["channels"]["tiktok"]["text"]
+    monkeypatch.setattr(g, "_now", lambda: WED + timedelta(minutes=5))
+    g.write_drafts(cfg, {})
+    assert g._read("drafts.json", {})["items"] == d            # unchanged text keeps its time
 
 
 def test_linkedin_and_x_go_through_postiz(e):

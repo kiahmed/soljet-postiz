@@ -21,8 +21,8 @@ Event shape (Pub/Sub message attributes, body is empty):
 
 The post lives in news-reactor's Supabase (NOT EdgeLane's) — see
 src/lib/sources/reflex_posts.py. Reflex writes no text (caption/caption_text
-are empty since 2026-10-01): post_text() words every post from the row's
-graded numbers (docs/reflex_integration.md, "2026-12-18"), then tags.
+are empty since 2026-10-01): src/lib/reflex_text.py words every post from the
+row's record; post_text() is the fallback for a row without its times.
 Tags are only ever trimmed from the END, and #Reflex #FacadesReflex are kept.
 
 Modes:
@@ -61,7 +61,7 @@ from src.lib.funnel import tag_links  # noqa: E402
 from src.lib.postiz_client import PostizClient  # noqa: E402
 from src.lib.sources.reflex_posts import ReflexPostsDB  # noqa: E402
 from src.lib.thread import max_chars_for_channel  # noqa: E402
-from src.lib import news_text, posted_log  # noqa: E402
+from src.lib import news_text, posted_log, reflex_text  # noqa: E402
 
 TIER_ID = "reflex"
 BRAND_TAGS = ("#reflex", "#facadesreflex")      # never trimmed (case-insensitive)
@@ -303,18 +303,6 @@ def post_tags(tier, row: dict) -> list[str]:
     return out
 
 
-def hook_line(tier, row: dict) -> str | None:
-    """The promo line, on its own as the last line before the link (X: before
-    the sign-up pointer). Rotates through REFLEX_HOOKS ('|'-separated) by post id."""
-    hooks = [h.strip() for h in (tier.raw.get("REFLEX_HOOKS") or "").split("|") if h.strip()]
-    if not hooks:
-        return None
-    try:
-        return hooks[int(row.get("id") or 0) % len(hooks)]
-    except (TypeError, ValueError):
-        return hooks[0]
-
-
 def compose_for_channel(tier, label: str, row: dict) -> str:
     """Body = our wording (post_text) + tags. Reflex supplies the raw fields;
     the wording rules live here. Tag trimming to fit is with_cta's job."""
@@ -327,6 +315,29 @@ def compose_for_channel(tier, label: str, row: dict) -> str:
     if line:
         text = f"News hit: {line}.\n\n{text}"
     return f"{text}\n\n{' '.join(tags)}" if tags else text
+
+
+def signal_parts(tier, label: str, row: dict) -> list[str]:
+    """The finished post for one channel (src/lib/reflex_text.py has the wording)."""
+    p = _premium(row)
+    news_at, called = _ts(row.get("published_at")), _ts(row.get("armed_at"))
+    mins, gain = _num(row.get("minutes_to_peak")), _num(p.get("gain_pct"))
+    if not news_at or gain is None:             # an old or incomplete row: the plain figures
+        return with_cta(tier, label, compose_for_channel(tier, label, row) + f"\n{reflex_text.SHORT_NOTE}")
+    s = reflex_text.Signal(
+        when=news_at, headline=str(row.get("headline") or ""), ticker=_symbol(row), side=_side(row),
+        bullish=not _bearish(row), gain=_whole(gain), minutes=max(1, _whole(mins)) if mins is not None else None,
+        call_s=max(1, round((called - news_at).total_seconds())) if called and called > news_at else None,
+        entry=_num(p.get("entry_premium")), peak=_num(p.get("peak_premium")), news=row.get("news"),
+        past=news_at.astimezone(ET).date() < datetime.now(ET).date(), seed=int(row.get("id") or 0),
+        extra_tags=[t for t in (row.get("hashtags") or []) if t.lower() not in ("#reflex", "#newsautoreact",
+                                                                                "#reflexmoves", "#facadesreflex")])
+    benefit = (tier.raw.get("REFLEX_PROMO_TAGS") or "").split()
+    if label.upper() == "X":
+        return [reflex_text.for_x(s, benefit, tier.raw.get("REFLEX_X_CTA_POINTER"))]
+    url = tag_links(tier, label, (tier.raw.get("REFLEX_CTA_URL") or "").strip(), content="move")
+    cta = (tier.raw.get("REFLEX_CTA_TEXT") or "{url}").format(url=url) if url else None
+    return [reflex_text.long_form(s, "linkedin", benefit, cta)]
 
 
 def with_news(tier, row: dict) -> dict:
@@ -408,8 +419,8 @@ def quality_gate(tier, row: dict) -> str | None:
     return None
 
 
-def with_cta(tier, label: str, text: str, hook: str | None = None) -> list[str]:
-    """Post parts: body, then `hook` on its own line, then the subscribe link.
+def with_cta(tier, label: str, text: str) -> list[str]:
+    """Post parts: body, then the subscribe link.
     X: the link goes in a self-reply and the first tweet ends with the sign-up
     pointer; to fit 280 non-brand tags drop from the end, then the wording is
     shortened. Other channels: each a paragraph, link last.
@@ -421,13 +432,13 @@ def with_cta(tier, label: str, text: str, hook: str | None = None) -> list[str]:
     cta = ((tier.raw.get("REFLEX_CTA_TEXT") or "Live Reflex calls, as they fire: {url}")
            .format(url=url) if url else None)
     if label.upper() != "X":
-        return ["\n\n".join(x for x in (text, hook, cta) if x)]
+        return ["\n\n".join(x for x in (text, cta) if x)]
     pointer = (tier.raw.get("REFLEX_X_CTA_POINTER") or "Sign up link below ↓") if cta else None
     if str(tier.raw.get("REFLEX_X_LINK_REPLY") or "true").strip().lower() == "false":
         cta = None
 
     def assemble(body):
-        return "\n".join(x for x in (body, hook, pointer) if x)
+        return "\n".join(x for x in (body, pointer) if x)
 
     body, reply = text, []
     while x_len(assemble(body)) > 280:
@@ -465,7 +476,7 @@ def compose_recap(tier, rows: list[dict]) -> str | None:
     best_gain = _whole(max(gains)) if gains else None
     extra = (f" Best option move: {'+' if best_gain >= 0 else ''}{best_gain}%."
              if best_gain is not None else "")
-    head = " ".join(str(best.get("headline") or "").split())
+    head = reflex_text.plain_headline(str(best.get("headline") or ""))
     tags = " ".join(RECAP_TAGS)
 
     def build(h: str) -> str:
@@ -473,7 +484,7 @@ def compose_recap(tier, rows: list[dict]) -> str | None:
                 f"called off the headlines, avg {avg:.0f} bps in the called direction. "
                 f"Biggest: {_whole(float(best['move_bps']))} bps on {_symbol(best)} "
                 f"after “{h}”.{extra} "
-                f"Subscribers got every call live. {tags}")
+                f"{reflex_text.SHORT_NOTE} {tags}")
 
     if x_len(build(head)) > 280:
         while head and x_len(build(head.rstrip() + "…")) > 280:
@@ -549,10 +560,8 @@ def process_event(raw_evt: dict, *, tier, dedupe: Dedupe, db: ReflexPostsDB | No
                       grade=_premium(row).get("grade"),
                       would_skip=quality_gate(tier, row),
                       alt=alt_text(tier, row),
-                      rendered={lbl: with_cta(tier, lbl, compose_for_channel(tier, lbl, row),
-                                               hook_line(tier, row))
-                                for lbl in preview},
-                      x_len=x_len(compose_for_channel(tier, "X", row)))
+                      rendered={lbl: signal_parts(tier, lbl, row) for lbl in preview},
+                      x_len=x_len(signal_parts(tier, "X", row)[0]))
         return result
 
     if not iids:
@@ -578,8 +587,7 @@ def process_event(raw_evt: dict, *, tier, dedupe: Dedupe, db: ReflexPostsDB | No
             result.update(_publish(
                 tier, iids, source_id=event_id, png=row.get("image_png"),
                 alt=alt_text(tier, row),
-                text_for=lambda lbl: compose_for_channel(tier, lbl, row),
-                hook=hook_line(tier, row), mode=mode))
+                parts_for=lambda lbl: signal_parts(tier, lbl, row), mode=mode))
             if result["status"] == "posted":
                 dedupe_meta = {"post_id": post_id, "mode": mode}
                 if mode == "draft":
@@ -600,9 +608,8 @@ def process_event(raw_evt: dict, *, tier, dedupe: Dedupe, db: ReflexPostsDB | No
 
 
 def _publish(tier, iids: list[str], *, source_id: str, png: bytes | None, alt: str,
-             text_for, mode: str, source_type: str = "reflex_post",
-             hook: str | None = None) -> dict:
-    """Upload the image once, then post text_for(label) (+ CTA) per channel."""
+             parts_for, mode: str, source_type: str = "reflex_post") -> dict:
+    """Upload the image once, then post parts_for(label) per channel."""
     event_id = source_id
     png = _write_png(source_id, png)
     client = PostizClient(api_key=os.environ.get("POSTIZ_API_KEY"))
@@ -622,7 +629,7 @@ def _publish(tier, iids: list[str], *, source_id: str, png: bytes | None, alt: s
     texts = {}
     for iid in iids:
         lbl = channel_label(tier, iid)
-        parts = with_cta(tier, lbl, text_for(lbl), hook)
+        parts = parts_for(lbl)
         texts[lbl] = "\n\n".join(parts)
         try:
             resp = client.create_post(parts=parts, integration_ids=[iid],
@@ -683,7 +690,7 @@ def run_recap(tier, dedupe: Dedupe, *, db: ReflexPostsDB | None = None,
         result.update(status="no-channels", reason="integration_ids_for(reflex) is empty")
         return result
     result.update(_publish(tier, iids, source_id=key, png=(best or {}).get("image_png"),
-                           alt=alt, text_for=lambda _lbl: text, mode=mode,
+                           alt=alt, parts_for=lambda lbl: with_cta(tier, lbl, text), mode=mode,
                            source_type="reflex_recap"))
     if result["status"] == "posted" and mode != "draft":
         dedupe.mark(key, {"mode": mode, "posts": len(rows)})

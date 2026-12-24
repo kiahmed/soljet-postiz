@@ -113,7 +113,7 @@ def test_withdrawn_deletes_and_an_older_approval_stays_ignored(w):
 def test_changed_text_replaces_the_queued_post(w):
     v.handle(msg())
     v.handle(msg(at="2026-12-23T15:05:00Z", text="new"))
-    assert w.buf.deleted == ["p1"] and [c["text"] for c in w.buf.created] == ["hello", "new"]
+    assert w.buf.deleted == ["p1"] and [c["text"].split("\n")[0] for c in w.buf.created] == ["hello", "new"]
 
 
 def test_message_during_a_pass_is_saved_and_left_to_it(w):

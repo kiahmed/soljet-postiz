@@ -110,11 +110,12 @@ def describe(headline: str, *, budget_s: float | None = None) -> dict | None:
     return openrouter.chat(SYSTEM, f"Headline: {headline}", accept=lambda t: check(t, headline), budget_s=budget_s)
 
 
-def pick_tags(brand: list[str], news: list[str], promo: list[str], rest: list[str], *, seed: int = 0) -> list[str]:
+def pick_tags(brand: list[str], news: list[str], promo: list[str], rest: list[str], *, seed: int = 0,
+              promo_max: int = 2) -> list[str]:
     """Brand first, then news and promo tags in turn, so trimming from the end keeps
-    both kinds. Two promo tags a post, rotating by seed."""
+    both kinds. promo_max promo tags a post, rotating by seed."""
     k = seed % len(promo) if promo else 0
-    promo = (promo[k:] + promo[:k])[:2]
+    promo = (promo[k:] + promo[:k])[:promo_max]
     mixed = [t for i in range(max(len(news), len(promo))) for t in news[i:i + 1] + promo[i:i + 1]]
     out: list[str] = []
     for t in brand + mixed + rest:

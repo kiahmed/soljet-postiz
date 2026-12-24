@@ -1,0 +1,167 @@
+"""The text of every Reflex post, image or video, on every channel.
+
+Owner's standard (2026-12-24, GTM-platfrom/docs/reference/quality_standard.md):
+real facts from the signal's record, in full sentences: when the news broke,
+what it said, what Reflex did within seconds, how the market moved ("at best"),
+and what Reflex does for you: it trades the news automatically, it is not just a
+signal app. Always "Not investment advice", never a promise of profit, never the
+news source, and always the date, so a text stays true whenever it posts.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from src.lib.news_text import pick_tags
+
+ET = ZoneInfo("America/New_York")
+SLOGAN = "News breaks. Reflex flexes."
+SHORT_NOTE = "Not investment advice."
+NOTE = ("Information only, not investment advice. Trading involves risk. "
+        "Past results don't guarantee future ones.")
+BENEFITS = (
+    "Reflex is more than a signal app. It reads breaking news, places the trade for you automatically and can "
+    "manage it with your take profit and stop loss, while you're away from the screen.",
+    "You didn't have to be watching. Reflex reads the news the second it breaks, waits for the market to agree and "
+    "places the trade for you, automatically.",
+    "Nobody can watch every headline all day. Reflex does, and it trades the news for you: it enters when the market "
+    "agrees and can exit at your take profit or stop loss.",
+)
+# TikTok and Instagram take five hashtags; X takes what fits.
+MAX_TAGS = {"tiktok": 5, "instagram_reels": 5, "linkedin": 8, "youtube_shorts": 9, "x": 5}
+_X_LIGHT = ((0, 4351), (8192, 8205), (8208, 8223), (8242, 8247))
+
+
+def x_len(s: str) -> int:
+    return sum(1 if any(a <= ord(c) <= b for a, b in _X_LIGHT) else 2 for c in s)
+
+
+@dataclass
+class Signal:
+    when: datetime              # when the news broke
+    headline: str
+    ticker: str
+    side: str                   # calls | puts
+    bullish: bool
+    gain: int                   # the option's best, percent
+    minutes: int | None
+    call_s: int | None          # news -> Reflex's call
+    confirm_s: int | None = None
+    entry: float | None = None
+    peak: float | None = None
+    news: dict | None = None    # {"line", "tags"} from news_text
+    past: bool = False
+    seed: int = 0
+    extra_tags: list[str] = field(default_factory=list)
+
+    @property
+    def what(self) -> str:
+        """The news in one line: the model's, else the headline itself."""
+        line = (self.news or {}).get("line")
+        if not line:
+            return plain_headline(self.headline)
+        line = plain_headline(line)
+        said = plain_headline(self.headline).endswith("(reported)")
+        return line + (" (reported)" if said and not line.endswith("(reported)") else "")
+
+
+def plain_headline(h: str, limit: int = 110) -> str:
+    """The headline without its trailing tickers and news source, and without cashtags
+    (X takes one per post, and that one is the trade's)."""
+    h = " ".join(h.split())
+    h = re.sub(r"(?:[\s,]*\$[A-Z]{1,6}\b\.?)+$", "", h).rstrip(" .")
+    h, cut = re.subn(r"\s+[-–—]\s*[A-Z][\w.&' ]{1,30}$", "", h)               # "… - Some Outlet"
+    h = re.sub(r"\$(?=[A-Z])", "", h).rstrip(" .")
+    h = re.sub(r"\d+\.\d{3,}", lambda m: f"{float(m.group()):.1f}", h)
+    if len(h) > limit:
+        h = h[:limit].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+    return h + (" (reported)" if cut else "")   # a report must not read as a fact
+
+
+def _stop(line: str) -> str:
+    return line if line.endswith(("…", "!", "?")) else line + "."
+
+
+def _clock(t: datetime) -> str:
+    t = t.astimezone(ET)
+    return f"{t.strftime('%I:%M %p').lstrip('0')} ET"
+
+
+def _n(n: int, unit: str) -> str:
+    return f"{n} {unit}{'' if n == 1 else 's'}"
+
+
+def _move(s: Signal) -> str:
+    """"up 269% at best within 17 minutes"; a miss is said plainly."""
+    if s.gain <= 0:
+        return f"didn't go our way, {s.gain}% at best".replace("-", "−")
+    return f"up {s.gain}% at best" + (f" within {_n(s.minutes, 'minute')}" if s.minutes else "")
+
+
+def tags(s: Signal, channel: str, benefit: list[str]) -> list[str]:
+    brand = ["#Reflex"] + (["#Shorts"] if channel == "youtube_shorts" else [])
+    news = (s.news or {}).get("tags") or s.extra_tags
+    out = pick_tags(brand, news, benefit, [], seed=s.seed, promo_max=4)
+    return out[:MAX_TAGS[channel]]
+
+
+def for_x(s: Signal, benefit: list[str], pointer: str | None = None) -> str:
+    """One post, no link, one cashtag, at most 280."""
+    t = s.when.astimezone(ET)
+    head = f"{'🟢' if s.bullish else '🔴'} {t:%b} {t.day}, {_clock(t)}: {_stop(s.what)}"
+    if s.past:
+        head = "Past Reflex performance\n" + head
+    view = "bullish" if s.bullish else "bearish"
+    fast = f" in {_n(s.call_s, 'second')}" if s.call_s else ""
+    long = (f"Reflex read it as {view}{fast} and the market agreed. ${s.ticker} {s.side}: {_move(s)}. "
+            "It trades the news for you, automatically.")
+    short = f"Reflex read it as {view}{fast} and the market agreed. ${s.ticker} {s.side}: {_move(s)}."
+    end = " ".join(x for x in (SHORT_NOTE, pointer) if x)
+    all_tags = tags(s, "x", benefit)
+
+    def build(h, body, k):
+        return f"{h}\n{body}\n{end}" + (f"\n{' '.join(all_tags[:k])}" if k else "")
+
+    bare = head.split("\n")[-1]                     # still dated
+    tries = [(head, long, k) for k in (5, 4, 3)] + [(head, short, k) for k in (5, 4, 3, 2)]
+    tries += [(bare, short, k) for k in (4, 3, 2)]
+    for h, body, k in tries:
+        if x_len(build(h, body, k)) <= 280:
+            return build(h, body, k)
+    for k in (3, 2, 1, 0):                      # a long headline: shorten it, never the date, figures or note
+        over = x_len(build(bare, short, k)) - 280
+        cut = s.what if over <= 0 else s.what[:max(0, len(s.what) - over - 1)].rsplit(" ", 1)[0].rstrip(" ,;:.…") + "…"
+        text = build(bare.replace(_stop(s.what), _stop(cut)), short, k)
+        if x_len(text) <= 280 and (len(cut) >= 60 or k == 0):
+            return text
+    return build(bare.replace(_stop(s.what), "breaking news."), short, 0)
+
+
+def long_form(s: Signal, channel: str, benefit: list[str], cta: str | None) -> str:
+    t = s.when.astimezone(ET)
+    head = f"{'🟢' if s.bullish else '🔴'} {t:%A}, {t:%B} {t.day}, {_clock(t)}: {_stop(s.what)}"
+    if s.past:
+        head = "Past Reflex performance\n" + head
+    view = "bullish" if s.bullish else "bearish"
+    fast = f"within {_n(s.call_s, 'second')}" if s.call_s else "as it landed"
+    agreed = f"It did, {_n(s.confirm_s, 'second')} after the news." if s.confirm_s else "It did."
+    prices = f" went from {s.entry:.2f} to {s.peak:.2f}," if s.entry and s.peak and s.gain > 0 else ":"
+    story = (f"Reflex read the headline {fast}, took it as {view} and waited for the market to agree. {agreed} "
+             f"{s.ticker} {s.side}{prices} {_move(s)}.")
+    return "\n\n".join(x for x in (head, story, BENEFITS[s.seed % len(BENEFITS)], SLOGAN, cta, NOTE,
+                                   " ".join(tags(s, channel, benefit))) if x)
+
+
+def title(s: Signal) -> str:
+    """YouTube, at most 100."""
+    t = s.when.astimezone(ET)
+    move = f"{s.ticker} {s.side} {_move(s)}"
+    day = f"{t:%b} {t.day}"
+    tries = [f"{s.what} | {move}", f"{s.what} | {move.split(' within ')[0]}", f"{s.what} | {s.ticker} {s.side}",
+             f"{day}: {move}"]
+    if s.past:
+        tries = [f"Past Reflex performance, {day}: {s.what}", f"{day}: {s.what}", f"Past Reflex performance, {day}: {move}",
+                 f"{day}: {move}"]
+    return next(x for x in tries if len(x) <= 100)

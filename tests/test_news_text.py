@@ -144,19 +144,16 @@ def gtm(tmp_path, monkeypatch):
                          "x": {"text": x}}}
 
 
-def test_video_text(tmp_path, monkeypatch):
+def test_gtm_texts_lose_the_realized_line_and_keep_the_disclaimer(tmp_path, monkeypatch):
     it = gtm(tmp_path, monkeypatch)
+    it["item_id"] = "reflex:recap:1"
+    cfg = g.Settings({"GTM_VIDEO_SPACING_MINUTES": "5", "GTM_VIDEO_CHANNELS": "x", "GTM_VIDEO_SLOTS_X": "daily 13:00",
+                      "REFLEX_PROMO_TAGS": " ".join(PROMO)})
     for ch in it["channels"]:
-        new = g.with_news(it, ch, NEWS, PROMO)
-        c = new["channels"][ch]
-        text = c.get("description") or c["text"]
-        assert g.problem(new, ch) is None
-        assert "Not investment advice." in text and text.count("#Reflex") == 1
-        assert "#TreasurySecretary" in text
-        assert ch == "x" or (text.startswith("News hit: " + NEWS["line"]) and any(p in text for p in PROMO))
-        assert len(c["hashtags"]) <= (6 if ch == "youtube_shorts" else 5)
-    assert g.with_news(it, "youtube_shorts", NEWS, PROMO)["channels"]["youtube_shorts"]["title"].startswith(NEWS["line"])
-    assert g.with_news(it, "tiktok", None, PROMO) is it
+        new = g.worded(it, ch, None, cfg, g._now())
+        text = new["channels"][ch].get("description") or new["channels"][ch]["text"]
+        assert g.problem(new, ch) is None and "realized" not in text
+        assert "not investment advice" in text.lower() and text.count("#Reflex") == 1
 
 
 def test_asked_once_per_headline_and_not_again_after_a_failure(tmp_path, monkeypatch):
@@ -184,8 +181,11 @@ def test_reflex_post(monkeypatch):
     row = rp.with_news(Tier, ROW)
     li = rp.compose_for_channel(Tier, "LinkedIn", row)
     assert li.startswith("News hit: " + NEWS["line"]) and "+65%" in li and "#Tariffs" in li
-    x = rp.with_cta(Tier, "X", rp.compose_for_channel(Tier, "X", row), "Get your time back.")
+    x = rp.signal_parts(Tier, "X", {**row, "published_at": "2026-12-23T20:51:43+00:00", "armed_at": "2026-12-23T20:52:00+00:00"})
     assert len(x) == 1 and rp.x_len(x[0]) <= 280 and "http" not in x[0] and "#TreasurySecretary" in x[0]
+    assert "up 65% at best" in x[0] and "Dec 23, 3:51 PM ET" in x[0]
+    old = rp.signal_parts(Tier, "X", ROW)                       # no news time on the row
+    assert "ot investment advice" in old[0] and rp.x_len(old[0]) <= 280
 
 
 def test_reflex_post_survives_a_broken_model(monkeypatch):

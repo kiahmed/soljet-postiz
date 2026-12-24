@@ -11,7 +11,9 @@ Posting time (GTM_VIDEO_* in products/facades/reflex_tier.config):
   live  today's signal, or an intro: right after the approval, videos
         GTM_VIDEO_SPACING_MINUTES apart
   past  a signal or recap from an earlier day: its channel's next free slot,
-        and a signal's text says it is past performance, with the date
+        and its text says it is past performance
+The text is src/lib/reflex_text.py's. drafts.json holds it for every video waiting
+for review; GTM's board shows it and sends it back as `final` with the approval.
 
 A clip is deleted from GTM's outbox GTM_VIDEO_CLEANUP_HOURS after it is
 published on every channel in GTM_VIDEO_CHANNELS.
@@ -34,6 +36,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time as clock
 import urllib.error
 import urllib.request
@@ -86,6 +89,7 @@ class Settings:
         self.channels = [c.strip() for c in get("CHANNELS").split(",") if c.strip()]
         self.ai_text = str(raw.get("REFLEX_AI_TEXT") or "").strip().lower() == "true"
         self.promo = str(raw.get("REFLEX_PROMO_TAGS") or "").split()
+        self.pointer = raw.get("REFLEX_X_CTA_POINTER")
         self.spacing = timedelta(minutes=int(get("SPACING_MINUTES")))
         self.cleanup = timedelta(hours=float(get("CLEANUP_HOURS"))) if get("CLEANUP_HOURS") else None
         self.slots = {c: self._slots(get("SLOTS_" + c.upper())) for c in self.channels}
@@ -289,11 +293,22 @@ def find_channel(chans: list[dict], ch: str) -> dict | None:
 # ----------------------------------------------------------------- feed / pick
 def load_feed() -> list[dict]:
     if STORE:
-        return STORE.items()
+        return [approved_text(i) for i in STORE.items()]
     f = json.loads(FEED.read_text(encoding="utf-8"))
     if f.get("schema") != "gtm.feed/v1":
         raise RuntimeError(f"unknown feed schema {f.get('schema')!r}")
-    return f["items"]
+    return [approved_text(i) for i in f["items"]]
+
+
+def approved_text(item: dict) -> dict:
+    """GTM sends back, as `final`, the text the owner saw on the board (our draft)
+    when they approved: it is posted word for word."""
+    final = item.get("final")
+    if not final:
+        return item
+    chans = {ch: {**c, **{k: v for k, v in (final.get(ch) or {}).items() if k in ("text", "title", "description")}}
+             for ch, c in item["channels"].items()}
+    return {**item, "channels": chans}
 
 
 def x_len(text: str) -> int:
@@ -387,17 +402,6 @@ def is_past(item: dict, now: datetime) -> bool:
     return item.get("day") != now.astimezone(ET).date().isoformat()
 
 
-def past_day(item: dict, now: datetime) -> date | None:
-    """The day to name in the text: only for a past signal. Raises when that day is
-    missing or unreadable: an old signal is never posted without its date."""
-    if not signal_id(item) or not is_past(item, now):
-        return None
-    try:
-        return date.fromisoformat(item.get("day"))
-    except (TypeError, ValueError):
-        raise ValueError(f"a past signal without a usable day: {item.get('day')!r}") from None
-
-
 def due_time(item: dict, ch: str, cfg: Settings, taken: set[str], now: datetime) -> str:
     """Live: now, spaced from the channel's other videos. Past: the next free slot."""
     if is_past(item, now):
@@ -438,17 +442,23 @@ def post_input(item: dict, ch: str, channel_id: str, asset) -> dict:
 
 
 # ------------------------------------------------------------- headline wording
+_NEWS_LOCK = threading.Lock()
+
+
+def facts(item: dict) -> dict:
+    """The signal's record: in the feed entry, or (older entries) in GTM's manifest."""
+    if item.get("facts") or STORE:
+        return item.get("facts") or {}
+    p = Path(item["media"]["clip"]).parent / "manifest.json"
+    return json.loads(p.read_text(encoding="utf-8")).get("facts") or {} if p.exists() else {}
+
+
 def news_for(item: dict, seen: dict, ask: bool = True) -> dict | None:
     """{"line", "tags"} for the item's headline: one question per headline, kept in
     news_text.json. `seen` lasts one sync: once every model has failed, the other
     videos in it keep GTM's wording instead of waiting again."""
     try:
-        if STORE:
-            head = item.get("headline")
-        else:
-            head = json.loads((Path(item["media"]["clip"]).parent / "manifest.json").read_text(
-                encoding="utf-8"))["facts"].get("headline")
-        head = " ".join(str(head or "").split())
+        head = " ".join(str(facts(item).get("headline") or item.get("headline") or "").split())
         if not head:
             return None
         saved = _read("news_text.json", {})
@@ -460,7 +470,8 @@ def news_for(item: dict, seen: dict, ask: bool = True) -> dict | None:
             os.environ.setdefault("OPENROUTER_API_KEY", key)
         news = news_text.describe(head, budget_s=STORE.seconds_left() - 60 if STORE else None)
         if news:
-            _write("news_text.json", {**saved, head: news})
+            with _NEWS_LOCK:                    # the drafts thread writes here too
+                _write("news_text.json", {**_read("news_text.json", {}), head: news})
         else:
             seen["failed"] = True
         return news
@@ -469,50 +480,113 @@ def news_for(item: dict, seen: dict, ask: bool = True) -> dict | None:
         return None
 
 
-def with_news(item: dict, ch: str, news: dict | None, promo: list[str], day: date | None = None) -> dict:
-    """The item with a "News hit" line on top and new hashtags at the end; for a past
-    signal (`day`) also what day it was. Everything between them (figures, link,
-    disclosure) stays as approved."""
-    if not news and not day:
-        return item
+def _signal(item: dict, news: dict | None, now: datetime):
+    from src.lib.reflex_text import Signal
+    f, day = facts(item), date.fromisoformat(str(item.get("day")))
+    at = datetime.strptime(f["headline_time"].replace(" ET", ""), "%I:%M:%S %p").time()
+    num = lambda k: float(f[k]) if f.get(k) else None  # noqa: E731
+    return Signal(when=datetime.combine(day, at, ET), headline=f["headline"], ticker=f["ticker"], side=f["side"],
+                  bullish=f["direction"] == "bullish", gain=round(float(f["gain_value"])),
+                  minutes=int(f["minutes"]) if f.get("minutes") else None,
+                  call_s=int(f["call_s"]) if f.get("call_s") else None,
+                  confirm_s=int(f["confirm_s"]) if f.get("confirm_s") else None,
+                  entry=num("entry_premium"), peak=num("peak_premium"), news=news, past=is_past(item, now),
+                  seed=int(hashlib.sha256(item["item_id"].encode()).hexdigest(), 16), extra_tags=["#" + f["ticker"]])
+
+
+# GTM's own texts (intros, recaps) say this; the owner dropped it on 2026-12-24
+_REALIZED = re.compile(r"Option figures(?: are the premium's best|: best premium) within 30 min(?:utes)?"
+                       r"(?: of the alert)?, not a realized profit\.\s*")
+
+
+def compose(item: dict, ch: str, news: dict | None, cfg: Settings, now: datetime) -> dict:
+    """{text} or {title, description} for one channel. Raises when a signal's record
+    is incomplete: it is never posted without its date and figures."""
+    from src.lib import reflex_text as t
     from src.lib.news_text import pick_tags
     c = item["channels"][ch]
     field = "description" if ch == "youtube_shorts" else "text"
+    if signal_id(item):
+        s = _signal(item, news, now)
+        if ch == "x":
+            return {"text": t.for_x(s, cfg.promo, cfg.pointer)}
+        cta = (f"Check this one on the public record: {c['link']}" if ch in ("linkedin", "youtube_shorts") and c.get("link")
+               else "Sign-up link in bio.")
+        out = {field: t.long_form(s, ch, cfg.promo, cta)}
+        return {"title": t.title(s), **out} if ch == "youtube_shorts" else out
     m = re.search(r"(?:\s+#\w+)+\s*$", c[field])
-    body, tags = (c[field][:m.start()], m.group().split()) if m else (c[field], [])
-    if news:
-        brand = ["#Reflex"] + (["#Shorts"] if ch == "youtube_shorts" else [])
-        seed = int(hashlib.sha256(item["item_id"].encode()).hexdigest(), 16)
-        tags = pick_tags(brand, news["tags"], promo, tags, seed=seed)[:len(brand) + 4]   # TikTok, Instagram: five
+    body, old = (c[field][:m.start()], m.group().split()) if m else (c[field], [])
+    brand = ["#Reflex"] + (["#Shorts"] if ch == "youtube_shorts" else [])
+    seed = int(hashlib.sha256(item["item_id"].encode()).hexdigest(), 16)
+    tags = pick_tags(brand, [x for x in old if x not in brand], cfg.promo, [], seed=seed, promo_max=4)[:t.MAX_TAGS[ch]]
+    body = _REALIZED.sub("", body).strip()
+    texts = [body + (" " if ch == "x" else "\n\n") + " ".join(tags[:k]) for k in range(len(tags), 0, -1)] + [body]
+    text = next((x for x in texts if ch != "x" or x_len(x) <= 280), body)
+    return {"title": c["title"], field: text} if ch == "youtube_shorts" else {field: text}
 
-    line = f"News hit: {news['line']}.\n" if news else ""
-    short = f"{day:%b} {day.day}: " if day else ""
-    n = len(tags)
-    if ch == "x":                               # little room: tags matter more than the line
-        long = f"Past Reflex performance, {short}" if day else line
-        tries = ([(long, k) for k in range(n, 1, -1)] + [(short, k) for k in range(n, 1, -1)]
-                 + [(long, 1), (short, 1), (short, 0)])
-    else:
-        when = (f"Past Reflex performance: on {day:%B} {day.day}, this news broke and Reflex detected it.\n"
-                if day else "")
-        tries = [(when + line, n), (when, n)]
-    title = c.get("title") or ""
-    titles = [f"{news['line']} | {title}"] if news else []
-    if day:
-        titles = ([f"Past Reflex performance, {short}{t}" for t in titles + [title]] + [short + title])
-    title = next((t for t in titles if len(t) <= 100), title)
 
-    for top, k in tries:
-        text = top + body + ((" " if ch == "x" else "\n\n") + " ".join(tags[:k]) if k else "")
-        new = {**c, field: text, "hashtags": tags[:k]}
-        if ch == "youtube_shorts":
-            new["title"] = title
-        new = {**item, "channels": {**item["channels"], ch: new}}
-        if not problem(new, ch):
-            return new
-    if day:                                     # never present an old signal as new
-        raise RuntimeError("no room for the date in the text")
-    return item
+def worded(item: dict, ch: str, news: dict | None, cfg: Settings, now: datetime) -> dict:
+    """The item with the text that goes out on this channel."""
+    if (item.get("final") or {}).get(ch):
+        return item                             # approved word for word
+    new = {**item, "channels": {**item["channels"], ch: {**item["channels"][ch], **compose(item, ch, news, cfg, now)}}}
+    why = problem(new, ch)
+    if why:
+        raise RuntimeError(why)
+    return new
+
+
+# ---------------------------------------------------------------------- drafts
+DRAFTS_S = 60
+
+
+def write_drafts(cfg: Settings, failed: dict) -> None:
+    """drafts.json: the exact text of every video waiting for review, for GTM's board.
+    `failed`: headlines no model answered for, and when to ask again."""
+    old, new = _read("drafts.json", {}).get("items", {}), {}
+    now = _now()
+    for p in sorted(FEED.parent.glob("*/manifest.json")):
+        j = json.loads(p.read_text(encoding="utf-8"))
+        if j.get("status") != "needs_review":
+            continue
+        f = j.get("facts") or {}
+        item = {"item_id": j["item_id"], "day": f.get("day"), "facts": f, "channels": j["channels"],
+                "ai_generated": False, "media": {m["role"]: str(p.parent / m["path"]) for m in j.get("media") or []}}
+        head = " ".join(str(f.get("headline") or "").split())
+        ask = cfg.ai_text and clock.monotonic() > failed.get(head, 0)
+        news = news_for(item, {}, ask=ask) if head else None
+        if head and ask and not news:
+            failed[head] = clock.monotonic() + 3600
+        chans, errors = {}, {}
+        for ch in cfg.channels:
+            if ch not in item["channels"]:
+                continue
+            try:
+                c = worded(item, ch, news, cfg, now)["channels"][ch]
+                chans[ch] = {k: c[k] for k in ("title", "text", "description") if k in c}
+            except Exception as e:  # noqa: BLE001 - shown on the board
+                errors[ch] = f"{type(e).__name__}: {str(e)[:200]}"
+        draft = {"channels": chans, **({"errors": errors} if errors else {})}
+        was = old.get(j["item_id"]) or {}
+        same = {k: v for k, v in was.items() if k != "at"} == draft
+        new[j["item_id"]] = was if same else {"at": now.isoformat(timespec="seconds"), **draft}
+        if not same:                            # one at a time: a model can take minutes
+            _write("drafts.json", {"schema": "soljet.gtm_drafts/v1", "items": {**old, **new}})
+    if new != _read("drafts.json", {}).get("items", {}):
+        _write("drafts.json", {"schema": "soljet.gtm_drafts/v1", "items": new})
+        _log("drafts", count=len(new))
+
+
+def watch_drafts() -> None:
+    """Runs forever inside trigger.py, on its own thread: waiting for a model never holds up a post."""
+    failed: dict = {}
+    while True:
+        try:
+            if (STATE_DIR / "enabled").exists() and FEED.exists():
+                write_drafts(settings(), failed)
+        except Exception as e:  # noqa: BLE001
+            _log("drafts_failed", error=f"{type(e).__name__}: {str(e)[:300]}")
+        clock.sleep(DRAFTS_S)
 
 
 # ------------------------------------------------------------------------ sync
@@ -597,8 +671,8 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                    for r in mine) >= MAX_QUEUED - (LIVE_ROOM if is_past(item, _now()) else 0):
                 break                           # the rest go in as slots free up
             try:
-                news = news_for(item, seen) if cfg.ai_text else None
-                with_news(item, ch, news, cfg.promo, past_day(item, _now()))    # usable? before the upload
+                news = news_for(item, seen) if cfg.ai_text and not item.get("final") else None
+                worded(item, ch, news, cfg, _now())    # usable? before the upload
             except Exception as e:  # noqa: BLE001 - this video only; the ones behind it still go
                 _log("wording_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
                 if (item["item_id"], ch, "text") not in warned:
@@ -630,11 +704,11 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 continue
             now = _now()                        # one clock for text and time: midnight may have passed
             try:
-                worded = with_news(item, ch, news, cfg.promo, past_day(item, now))
+                ready = worded(item, ch, news, cfg, now)
             except Exception as e:  # noqa: BLE001 - the next pass mails it
                 _log("wording_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
                 continue
-            inp = post_input(worded, ch, target["id"], asset)
+            inp = post_input(ready, ch, target["id"], asset)
             due = due_time(item, ch, cfg, {r["due"] for r in mine}, now)
             inp.update(mode="customScheduled", dueAt=due)
             r = {"via": via, "clip": item["media"]["clip"], "status": "creating", "post_id": None, "url": None,
@@ -768,7 +842,7 @@ def preview() -> None:
             due = due_time(i, ch, cfg, taken, now)
             taken.add(due)
             # a headline line not written yet is left out here
-            i = with_news(i, ch, news_for(i, {}, ask=False) if cfg.ai_text else None, cfg.promo, past_day(i, now))
+            i = worded(i, ch, news_for(i, {}, ask=False) if cfg.ai_text else None, cfg, now)
             print(due, i["item_id"], json.dumps(post_input(i, ch, "<channel>", "<clip>"), indent=1, ensure_ascii=False))
         for i in items:
             why = problem(i, ch)
