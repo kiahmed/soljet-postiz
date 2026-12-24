@@ -20,6 +20,6 @@ ENV PYTHONPATH=/app PORT=8080 REFLEX_POSTER_MODE=now PYTHONUNBUFFERED=1
 # concurrent redelivery of the same post is stopped by the row lock
 # (select ... for update skip locked) as well as the Supabase dedupe guard.
 # REFLEX_POSTER_MODE=now: a live event => a live post + posted=true.
-CMD ["gunicorn", "-b", "0.0.0.0:8080", "-w", "1", "--threads", "8", "-t", "300", \
+CMD ["gunicorn", "-b", "0.0.0.0:8080", "-w", "1", "--threads", "8", "-t", "660", \
      "--access-logfile", "-", "--error-logfile", "-", "--capture-output", \
      "bin.reflex_poster:create_app()"]

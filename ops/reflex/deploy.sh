@@ -163,7 +163,7 @@ deploy_poster(){
     --image="$img" \
     --no-allow-unauthenticated \
     --service-account="$RUNTIME_SA" \
-    --memory=512Mi --cpu=1 --timeout=600 \
+    --memory=2Gi --cpu=1 --timeout=600 \
     --set-env-vars="GCP_PROJECT=${PROJECT},REFLEX_PUBSUB_SUBSCRIPTION=${SUB},POSTIZ_API_URL=https://dev.arboryx.ai,GTM_VIDEO_BUCKET=${VIDEO_BUCKET},SMTP_USER=$(envget SMTP_USER)${chan_env}" \
     --set-secrets="POSTIZ_API_KEY=${SECRET_POSTIZ}:latest,REFLEX_POSTER_DEDUPE_DB_URL=${SECRET_DEDUPE_DB}:latest,OPENROUTER_API_KEY=${SECRET_OPENROUTER}:latest,BUFFER_KEY=${SECRET_BUFFER}:latest,SMTP_PASSWORD=${SECRET_SMTP}:latest"
   # Pub/Sub push (auth as RUNTIME_SA) invokes the poster:

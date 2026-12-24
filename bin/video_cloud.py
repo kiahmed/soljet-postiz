@@ -17,6 +17,8 @@ import base64
 import json
 import os
 import re
+import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -77,7 +79,7 @@ class Store:
     def __init__(self):
         self.end = time.monotonic() + PASS_S
         self.saved: dict[str, dict] = {}        # item_id -> receipts as they are in the database
-        self.files: dict[str, Path] = {}
+        self.file: tuple[str, Path] | None = None
 
     def seconds_left(self) -> float:
         return self.end - time.monotonic()
@@ -94,7 +96,9 @@ class Store:
         return {**default, "items": json.loads(json.dumps(self.saved))}
 
     def write(self, name: str, data: dict) -> None:
-        """Raises when the database can't take it: a post is only created after its receipt is saved."""
+        """Raises when the database can't take it, or when another pass changed the same
+        receipts since we read them: a post is only created after its receipt is saved,
+        so two passes at once still can't create it twice."""
         if name == "news_text.json":
             for head, news in data.items():
                 _sql(f"update poster_dedupe.posted set meta = meta || jsonb_build_object('news', %s::jsonb) "
@@ -105,8 +109,9 @@ class Store:
             if new == self.saved.get(i, {}):
                 continue
             if _sql(f"update poster_dedupe.posted set meta = meta || jsonb_build_object('receipts', %s::jsonb) "
-                    f"where {_ME} and dedupe_key = %s", (json.dumps(new), f"video:{i}")) != 1:
-                raise RuntimeError(f"receipt not saved for {i}")
+                    f"where {_ME} and dedupe_key = %s and coalesce(meta->'receipts', '{{}}'::jsonb) = %s::jsonb",
+                    (json.dumps(new), f"video:{i}", json.dumps(self.saved.get(i, {})))) != 1:
+                raise RuntimeError(f"receipt not saved for {i}: missing, or changed by another pass")
             self.saved[i] = json.loads(json.dumps(new))
 
     def clip_problem(self, item: dict) -> str | None:
@@ -116,12 +121,19 @@ class Store:
         return "clip over 100 MB" if size > g.MAX_CLIP else None
 
     def clip_file(self, item: dict) -> Path:
+        """One clip on disk at a time: Cloud Run's /tmp is memory."""
         uri = item["media"]["clip"]
-        if uri not in self.files:
-            p = Path(f"/tmp/clip-{len(self.files)}-{os.getpid()}.mp4")
-            _bucket().blob(_blob_name(uri), generation=item["media"]["generation"]).download_to_filename(str(p))
-            self.files[uri] = p
-        return self.files[uri]
+        if not self.file or self.file[0] != uri:
+            self.close()
+            fd, name = tempfile.mkstemp(suffix=".mp4")
+            os.close(fd)
+            self.file = uri, Path(name)
+            try:
+                _bucket().blob(_blob_name(uri), generation=item["media"]["generation"]).download_to_filename(name)
+            except BaseException:
+                self.close()
+                raise
+        return self.file[1]
 
     def delete_clip(self, uri: str) -> None:
         from google.api_core.exceptions import NotFound
@@ -131,8 +143,9 @@ class Store:
             pass
 
     def close(self) -> None:
-        for p in self.files.values():
-            p.unlink(missing_ok=True)
+        if self.file:
+            self.file[1].unlink(missing_ok=True)
+            self.file = None
 
 
 class Warned:
@@ -187,27 +200,47 @@ def _version() -> str | None:
     return _sql(f"select max(meta->>'seen_at') from poster_dedupe.posted where {_ME}", (), fetch=True)[0][0]
 
 
+_HERE = threading.Lock()
+_BUSY = object()
+
+
+def _pass(end: float):
+    """One pass under the database lock; the version it started from, or _BUSY."""
+    lock = _db()
+    try:
+        with lock, lock.cursor() as cur:        # released when this transaction ends
+            cur.execute("select pg_try_advisory_xact_lock(hashtext('reflex-videos'))")
+            if not cur.fetchone()[0]:
+                return _BUSY
+            before = _version()
+            store = g.STORE = Store()
+            store.end = end
+            try:
+                g.sync(g.backends(), Warned(), g.settings())
+            finally:
+                store.close()
+                publish_status("receipts.json", {"schema": "soljet.gtm_receipts/v1", "items": store.saved})
+            return before
+    finally:
+        lock.close()
+
+
 def run() -> str:
-    """One pass at a time, everywhere. A message that finds a pass running has already
-    saved its video, and the running pass looks once more after it lets go."""
+    """One pass at a time (the lock saves work; Store.write is what prevents doubles).
+    A message that finds a pass running has already saved its video, and the running
+    pass looks once more after it lets go."""
     end = time.monotonic() + PASS_S
     while True:
-        lock = _db()
+        # g.STORE is one per process, so two passes must never overlap in here,
+        # even if the database lock's connection drops.
+        if not _HERE.acquire(blocking=False):
+            return "busy"
         try:
-            with lock, lock.cursor() as cur:    # released when this transaction ends
-                cur.execute("select pg_try_advisory_xact_lock(hashtext('reflex-videos'))")
-                if not cur.fetchone()[0]:
-                    return "busy"
-                before = _version()
-                store = g.STORE = Store()
-                store.end = end
-                try:
-                    g.sync(g.backends(), Warned(), g.settings())
-                finally:
-                    store.close()
-                    publish_status("receipts.json", {"schema": "soljet.gtm_receipts/v1", "items": store.saved})
+            before = _pass(end)
         finally:
-            lock.close()
+            _HERE.release()
+        if before is _BUSY:
+            return "busy"
         if _version() == before or end - time.monotonic() < 150:
             return "done"
 

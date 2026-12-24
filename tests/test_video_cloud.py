@@ -76,7 +76,7 @@ class World:
         if sql.startswith("select substr"):
             return [(k[6:], json.loads(json.dumps(m))) for k, (_, m) in self.rows.items()]
         assert "'receipts'" in sql, sql
-        if args[1] not in self.rows:
+        if args[1] not in self.rows or self.rows[args[1]][1].get("receipts", {}) != json.loads(args[2]):
             return 0
         self.rows[args[1]][1]["receipts"] = json.loads(args[0])
         return 1
@@ -161,6 +161,44 @@ def test_no_receipt_saved_means_nothing_is_created(w, monkeypatch):
     monkeypatch.setattr(v, "_sql", sql)
     v.handle(msg())
     assert not w.buf.created
+
+
+def test_two_servers_at_once_create_it_only_once(w):
+    """The lock connection dropped: another server queues the video while this one uploads it."""
+    theirs = {"tiktok": {"status": "scheduled", "post_id": "theirs"}}
+    w.buf.on_upload = lambda: w.rows["video:reflex:intro:1"][1].update(receipts=theirs)
+    v.handle(msg())
+    assert not w.buf.created and w.receipt() == theirs["tiktok"]
+
+
+def test_passes_never_overlap_in_one_server(w):
+    results = []
+    w.buf.on_upload = lambda: results.append(v.run())
+    v.handle(msg())
+    assert results == ["busy"] and len(w.buf.created) == 1
+    assert v.run() == "done"                    # and the guard is let go
+
+
+def test_a_stale_pass_cannot_overwrite_receipts(w):
+    v.save(msg())
+    a, b = v.Store(), v.Store()
+    ra, rb = a.read("receipts.json", {"items": {}}), b.read("receipts.json", {"items": {}})
+    ra["items"]["reflex:intro:1"] = {"tiktok": {"status": "creating"}}
+    a.write("receipts.json", ra)
+    rb["items"]["reflex:intro:1"] = {"tiktok": {"status": "creating"}}
+    with pytest.raises(RuntimeError):
+        b.write("receipts.json", rb)
+
+
+def test_one_clip_on_disk_at_a_time(w):
+    s = v.Store()
+    item = lambda n: {"media": {"clip": f"gs://b/reflex/i{n}/clip.mp4", "generation": 1}}  # noqa: E731
+    p1 = s.clip_file(item(1))
+    assert p1.exists() and s.clip_file(item(1)) == p1
+    p2 = s.clip_file(item(2))
+    assert p2.exists() and not p1.exists()
+    s.close()
+    assert not p2.exists()
 
 
 def test_missing_clip_is_mailed_once(w):
