@@ -236,7 +236,8 @@ deploy_recap_job(){
 }
 
 # GTM's approved videos: a private bucket (clips are deleted once posted; 30 days
-# at the latest), and a pass every 15 minutes for links, failures and leftovers.
+# at the latest), and an hourly pass (at :20, once the :00 posts are out) for links,
+# failures and leftovers.
 deploy_videos(){
   local b="gs://$VIDEO_BUCKET" url verb=create life
   echo "== GTM videos: $b + $VIDEO_JOB =="
@@ -251,7 +252,7 @@ deploy_videos(){
   url="$(gcloud run services describe "$POSTER_SVC" --project="$PROJECT" --region="$REGION" --format='value(status.url)')"
   gcloud scheduler jobs describe "$VIDEO_JOB" --project="$PROJECT" --location="$REGION" >/dev/null 2>&1 && verb=update
   gc scheduler jobs "$verb" http "$VIDEO_JOB" --location="$REGION" \
-    --schedule="*/15 * * * *" --time-zone="America/New_York" \
+    --schedule="20 * * * *" --time-zone="America/New_York" \
     --uri="${url}/videos" --http-method=POST \
     --oidc-service-account-email="$RUNTIME_SA" --oidc-token-audience="$url" \
     --attempt-deadline=600s --max-retry-attempts=0
