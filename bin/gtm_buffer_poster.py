@@ -339,8 +339,10 @@ def problem(item: dict, ch: str) -> str | None:
     if ch == "x":
         if x_len(c["text"]) > 280:
             return "X text over 280"
-        if re.search(r"https?://|www\.|\b[\w-]+\.(com|trade|ai|io|net|org|co)\b", c["text"], re.I):
+        if re.search(r"https?://|www\.|\b[\w-]+\.[^\W\d_]{2,}\b", c["text"], re.I):
             return "link in the X text (X charges 13x for it)"
+        if len(re.findall(r"\$[A-Za-z]{1,6}\b", c["text"])) > 1:
+            return "more than one cashtag in the X text (X refuses it)"
     if STORE:
         return STORE.clip_problem(item)
     clip = Path((item.get("media") or {}).get("clip") or "/nonexistent").resolve()
@@ -652,12 +654,16 @@ def cancel_undone(backs: dict, items: list[dict], receipts: dict, now: datetime)
             _log("cancelled", item=item_id, channel=ch, undone=item is None)
 
 
-def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, warned: set, cfg: Settings) -> None:
+def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, warned: set, cfg: Settings,
+              problems: dict) -> None:
+    """`problems` is filled with {item_id: {channel: why}} for each approved video that is stuck now."""
     accounts: dict[str, tuple] = {}
     seen: dict = {}
     for item in items:                          # an approved video must never be skipped silently
         why = {ch: p for ch in cfg.channels
                if ch not in receipts["items"].get(item["item_id"], {}) and (p := problem(item, ch))}
+        if why:
+            problems[item["item_id"]] = dict(why)
         key = (item["item_id"], hashlib.sha256(json.dumps(why).encode()).hexdigest()[:8])
         if why and key not in warned:
             warned.add(key)
@@ -677,6 +683,7 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 news = news_for(item, seen) if cfg.ai_text and not item.get("final") else None
                 worded(item, ch, news, cfg, _now())    # usable? before the upload
             except Exception as e:  # noqa: BLE001 - this video only; the ones behind it still go
+                problems.setdefault(item["item_id"], {})[ch] = f"text can't be used: {type(e).__name__}: {str(e)[:200]}"
                 _log("wording_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
                 if (item["item_id"], ch, "text") not in warned:
                     warned.add((item["item_id"], ch, "text"))
@@ -690,10 +697,13 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 target = find_channel(chans, ch)
                 if not target:
                     _log("not_connected", channel=ch)
+                    for i in candidates(items, ch, receipts):
+                        problems.setdefault(i["item_id"], {})[ch] = f"{ch} is not connected in {via.title()}"
                     break
                 mark = fingerprint(item, ch)
                 asset = backs[via].upload(org, STORE.clip_file(item) if STORE else Path(item["media"]["clip"]))
             except Exception as e:  # noqa: BLE001 - nothing sent yet: tried again on the next pass
+                problems.setdefault(item["item_id"], {})[ch] = f"upload failed, it will keep trying: {str(e)[:200]}"
                 _log("prepare_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
                 if (item["item_id"], ch) not in warned:
                     warned.add((item["item_id"], ch))
@@ -709,6 +719,7 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
             try:
                 ready = worded(item, ch, news, cfg, now)
             except Exception as e:  # noqa: BLE001 - the next pass mails it
+                problems.setdefault(item["item_id"], {})[ch] = f"text can't be used: {type(e).__name__}: {str(e)[:200]}"
                 _log("wording_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
                 continue
             inp = post_input(ready, ch, target["id"], asset)
@@ -779,7 +790,15 @@ def _sync(backs: dict, warned, cfg: Settings) -> None:
     follow_up(backs, receipts, _now())
     items = load_feed()
     cancel_undone(backs, items, receipts, _now())
-    queue_new(backs, items, receipts, _now(), warned, cfg)
+    problems: dict = {}
+    try:
+        queue_new(backs, items, receipts, _now(), warned, cfg, problems)
+    finally:                                    # rebuilt on every pass: solved ones drop out
+        data = {"schema": "soljet.gtm_problems/v1", "at": _now().isoformat(timespec="seconds"), "items": problems}
+        if STORE:
+            STORE.problems = data
+        else:
+            _write("problems.json", data)
     clean_up(receipts, _now(), cfg)
 
 

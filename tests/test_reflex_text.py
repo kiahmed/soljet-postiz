@@ -40,3 +40,7 @@ def test_a_report_stays_a_report_and_a_miss_is_said():
     assert t.plain_headline("X did Y - WSJ. $NVDA") == "X did Y (reported)"
     assert sig("X did Y - WSJ", news={"line": "X did Y", "tags": []}).what == "X did Y (reported)"
     assert "didn't go our way" in t.for_x(sig(gain=-25), BENEFIT)
+
+
+def test_no_links_from_a_headline():
+    assert t.plain_headline("Amazon.com and C3.ai fall, S.Korea too https://a.b/c") == "Amazon and C3 fall, S. Korea too"

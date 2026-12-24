@@ -139,6 +139,7 @@ def test_running_pass_looks_again_for_what_arrived_meanwhile(w):
                                   "gs://b/reflex/../x/clip.mp4", "gs://b/reflex/a/b/clip.mp4"])
 def test_only_clips_in_our_bucket(w, clip):
     assert v.handle(msg(clip=clip)) and not w.rows and w.mails == ["unreadable video message"]
+    assert w.status["status/unreadable.json"]["item_id"] == "reflex:clip:1"
 
 
 def test_bad_message_is_mailed_not_retried(w):
@@ -227,3 +228,12 @@ def test_routes(w, monkeypatch):
     assert c.post("/", json=msg(2)).status_code == 503
     monkeypatch.delenv("GTM_VIDEO_BUCKET")
     assert c.post("/", json=msg(2)).status_code == 204
+
+
+def test_a_stuck_video_shows_in_the_bucket(w):
+    w.missing = True
+    v.handle(msg())
+    assert w.status["status/problems.json"]["items"] == {"reflex:clip:1": {"tiktok": "clip missing"}}
+    w.missing = False
+    v.handle(msg(at="2026-12-23T15:05:00Z"))
+    assert w.status["status/problems.json"]["items"] == {}

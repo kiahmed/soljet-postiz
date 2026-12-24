@@ -70,6 +70,9 @@ class Signal:
 def plain_headline(h: str, limit: int = 110) -> str:
     """The headline without its trailing tickers and news source, and without cashtags
     (X takes one per post, and that one is the trade's)."""
+    h = re.sub(r"https?://\S+|www\.\S+", "", h)          # X charges 13x for a post with a link
+    h = re.sub(r"\b([\w-]+)\.(?:com|trade|ai|io|net|org|co)\b(?:/\S*)?", r"\1", h, flags=re.I)
+    h = re.sub(r"\b([\w-]+)\.(?=[^\W\d_]{2,}\b)", r"\1. ", h)
     h = " ".join(h.split())
     h = re.sub(r"(?:[\s,]*\$[A-Z]{1,6}\b\.?)+$", "", h).rstrip(" .")
     h, cut = re.subn(r"\s+[-–—]\s*[A-Z][\w.&' ]{1,30}$", "", h)               # "… - Some Outlet"

@@ -80,6 +80,7 @@ class Store:
         self.end = time.monotonic() + PASS_S
         self.saved: dict[str, dict] = {}        # item_id -> receipts as they are in the database
         self.file: tuple[str, Path] | None = None
+        self.problems: dict | None = None       # approved videos that are stuck, for GTM's board
 
     def seconds_left(self) -> float:
         return self.end - time.monotonic()
@@ -220,6 +221,8 @@ def _pass(end: float):
             finally:
                 store.close()
                 publish_status("receipts.json", {"schema": "soljet.gtm_receipts/v1", "items": store.saved})
+                if store.problems is not None:
+                    publish_status("problems.json", store.problems)
             return before
     finally:
         lock.close()
@@ -255,7 +258,12 @@ def handle(raw: dict) -> bool:
     try:
         g._log("video_message", item=raw["message"]["attributes"].get("item_id"), result=save(raw))
     except (ValueError, KeyError, TypeError, AttributeError) as e:
-        g.alert("unreadable video message", f"{type(e).__name__}: {str(e)[:300]}")
+        why = f"{type(e).__name__}: {str(e)[:300]}"
+        g.alert("unreadable video message", why)
+        attrs = raw["message"].get("attributes") or {}
+        publish_status("unreadable.json", {"schema": "soljet.gtm_unreadable/v1", "reason": why,
+                                           "item_id": str(attrs.get("item_id"))[:200],
+                                           "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
         return True                             # sending it again can't help
     except Exception as e:  # noqa: BLE001
         g._log("video_save_failed", error=f"{type(e).__name__}: {str(e)[:300]}")

@@ -409,7 +409,7 @@ def test_linkedin_and_x_go_through_postiz(e):
     assert {r["via"] for r in rs.values()} == {"postiz"}
 
 
-@pytest.mark.parametrize("text", ["a" * 281, "see https://a.b/c", "go to reflex.facades.trade now", "🔴" * 141])
+@pytest.mark.parametrize("text", ["a" * 281, "see https://a.b/c", "go to reflex.facades.trade now", "see bit.ly/x now", "$SPY and $QQQ up", "🔴" * 141])
 def test_x_text_that_is_too_long_or_has_a_link_is_refused(e, text):
     i = item(e.out, 1)
     i["channels"]["x"]["text"] = text
@@ -477,3 +477,20 @@ def test_an_intro_never_says_today(e):
     e.feed(i)
     e.sync()
     assert e.buf.created[0]["text"].startswith("December 23's real alert: QQQ calls.\n\n#Reflex")
+
+
+def test_stuck_videos_are_listed_until_solved(e):
+    e.cfg = g.Settings({**RAW, "GTM_VIDEO_CHANNELS": "tiktok,x"})
+    bad, ok = {**signal(e, 1), "facts": {}}, item(e.out, 2)
+    ok["channels"]["x"]["text"] = "see bit.ly/x"
+    e.buf.services = e.buf.services[1:]                        # TikTok not connected
+    e.feed(bad, ok)
+    e.sync()
+    p = g._read("problems.json", {})["items"]
+    assert "text can't be used" in p["reflex:signal:ep1"]["x"] and "link" in p["reflex:2"]["x"]
+    assert "not connected" in p["reflex:2"]["tiktok"]
+    e.buf.services = Fake().services
+    ok["channels"]["x"]["text"] = "fine"
+    e.feed(ok)
+    e.sync()
+    assert g._read("problems.json", {})["items"] == {}
