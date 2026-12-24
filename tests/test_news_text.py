@@ -25,10 +25,34 @@ def test_good_answer():
 
 @pytest.mark.parametrize("line", ["Bessent says China chip tariffs to rise 40%", "Buy calls as China chip tariffs rise",
                                   "See reflex.trade on China chip tariffs", "Short", "Powell warns on China chip tariffs",
-                                  "Markets crash hard as investors panic everywhere", "x" * 90])
+                                  "Markets crash hard as investors panic everywhere", "x" * 90,
+                                  "China chip tariffs to rise, see bit.ly/fedx", "China chip tariffs t.co", "China chips a/b",
+                                  "Powell: tariffs on China chips to rise 25%", "NVDA tariffs on China chips to rise"])
 def test_bad_line_refused(line):
     with pytest.raises(ValueError):
         nt.check(ans(line), HEAD)
+
+
+@pytest.mark.parametrize("tag", ["#BuyNow", "#GuaranteedReturns", "#ElonMusk", "#TSLA", "#TariffsBuy", "#ChinaCollapse",
+                                 "#buychinachips", "#YoY"])
+def test_a_tag_needs_more_than_a_quoted_source(tag):
+    assert not nt._tag_ok(tag, HEAD)
+
+
+@pytest.mark.parametrize("tag,head", [("#FOMC", "Fed minutes show a split"), ("#AIChipExportControls", "AI chip export controls"),
+                                      ("#USTreasury", "U.S. Treasury's Bessent"), ("#FedWilliams", "Fed's Williams: x"),
+                                      ("#BusanAgreement", "the Busan agreement"), ("#ChinaTrade", "China")])
+def test_good_tags(tag, head):
+    assert nt._tag_ok(tag, head)
+
+
+def test_us_and_percent_are_not_links():
+    assert nt.check(ans("U.S. tariffs on China chips to rise 25%"), HEAD.replace("tariffs", "U.S. tariffs"))["line"]
+
+
+def test_an_answer_of_the_wrong_shape_moves_on(clock, monkeypatch):
+    monkeypatch.setattr(o, "_ask", lambda k, m, *a: [].get("x") if m == "a" else "fine")
+    assert o.chat("s", "u") == "fine"
 
 
 def test_a_long_decimal_may_be_rounded():
@@ -137,10 +161,10 @@ def test_video_text(tmp_path, monkeypatch):
 
 def test_asked_once_per_headline_and_not_again_after_a_failure(tmp_path, monkeypatch):
     it, asked = gtm(tmp_path, monkeypatch), []
-    monkeypatch.setattr(nt, "describe", lambda h: asked.append(h))
+    monkeypatch.setattr(nt, "describe", lambda h, **k: asked.append(h))
     seen = {}
     assert g.news_for(it, seen) is None and g.news_for(it, seen) is None and len(asked) == 1
-    monkeypatch.setattr(nt, "describe", lambda h: asked.append(h) or NEWS)
+    monkeypatch.setattr(nt, "describe", lambda h, **k: asked.append(h) or NEWS)
     assert g.news_for(it, {}) == NEWS and g.news_for(it, {}) == NEWS and len(asked) == 2
 
 
@@ -156,7 +180,7 @@ ROW = {"id": 7, "headline": HEAD, "direction": "bearish", "symbol": "SPY", "move
 
 
 def test_reflex_post(monkeypatch):
-    monkeypatch.setattr(nt, "describe", lambda h: NEWS)
+    monkeypatch.setattr(nt, "describe", lambda h, **k: NEWS)
     row = rp.with_news(Tier, ROW)
     li = rp.compose_for_channel(Tier, "LinkedIn", row)
     assert li.startswith("News hit: " + NEWS["line"]) and "+65%" in li and "#Tariffs" in li
@@ -165,6 +189,6 @@ def test_reflex_post(monkeypatch):
 
 
 def test_reflex_post_survives_a_broken_model(monkeypatch):
-    monkeypatch.setattr(nt, "describe", lambda h: 1 / 0)
+    monkeypatch.setattr(nt, "describe", lambda h, **k: 1 / 0)
     assert rp.with_news(Tier, ROW) is ROW
     assert "#Reflex" in rp.compose_for_channel(Tier, "X", ROW)

@@ -193,8 +193,7 @@ deploy_pubsub(){
     [ "${DRY:-}" = 1 ] && push_url="https://${POSTER_SVC}-REPLACE.a.run.app" \
       || { echo "  ! $POSTER_SVC not deployed yet — run --poster-only first"; return 1; }
   fi
-  # ack-deadline 600 (the maximum): the free text models may take up to 7 minutes
-  # (OPENROUTER_BUDGET_S), then it uploads + posts.
+  # ack-deadline 600 (the maximum): the free text models may take 4-5 minutes, then it uploads + posts.
   gc pubsub subscriptions create "$SUB" \
     --topic="$TOPIC" \
     --message-filter="attributes.product=\"${PRODUCT}\"" \

@@ -74,7 +74,7 @@ def chat(system: str, user: str, *, accept: Callable[[str], Any] = lambda t: t, 
                 out = accept(_ask(key, model, system, user, min(timeout, left), max_tokens))
                 _log("ok", model=model, seconds=round(time.monotonic() - t0), round=n)
                 return out
-            except (requests.RequestException, RuntimeError, ValueError, KeyError, IndexError, TypeError) as e:
+            except Exception as e:  # noqa: BLE001 - a bad answer of any shape means the next model
                 _log("failed", model=model, seconds=round(time.monotonic() - t0), round=n,
                      error=f"{type(e).__name__}: {e}"[:220])
     _log("gave_up")

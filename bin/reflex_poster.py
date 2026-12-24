@@ -334,7 +334,7 @@ def with_news(tier, row: dict) -> dict:
     if str(tier.raw.get("REFLEX_AI_TEXT") or "false").strip().lower() != "true":
         return row
     try:
-        news = news_text.describe(str(row.get("headline") or ""))
+        news = news_text.describe(str(row.get("headline") or ""), budget_s=240)   # + upload + post < 600 s
     except Exception as e:  # noqa: BLE001 - never lose a post over its wording
         _log("news_text_failed", error=f"{type(e).__name__}: {str(e)[:200]}")
         news = None

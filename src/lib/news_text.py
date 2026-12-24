@@ -1,8 +1,8 @@
 """Headline -> one short "news hit" line and hashtags about that news.
 
 The model only says what the headline is about. Everything it returns is checked
-against the headline: each tag must name the headline words it comes from, and
-the line may not bring in a name or number the headline does not have. Figures,
+against the headline: every word in a tag must be in the headline (or the tag is
+a known topic), and the line may not bring in a name or number the headline does not have. Figures,
 tickers and claims stay with the poster's own fixed wording.
 """
 from __future__ import annotations
@@ -18,6 +18,14 @@ BANNED_TAGS = {"passiveincome", "makemoney", "makemoneyonline", "getrich", "fina
                "trading"}
 BANNED_WORDS = re.compile(r"guarantee|risk.?free|can'?t lose|easy money|free money|get rich|passive income|"
                           r"sure thing|to the moon|0dte|\bbuy\b|\bsell\b|\byou should\b|profit", re.I)
+# Topic tags that are fine without their words being in the headline.
+TOPICS = {t.lower() for t in """FOMC Fed FederalReserve InterestRates MonetaryPolicy CentralBank CentralBanks Inflation
+ CPI PPI PCE CorePCE JobsReport JobsData Payrolls Unemployment Economy USEconomy GDP Tariffs TradePolicy TradeTalks
+ TradeWar USChina USChinaTrade Treasury USTreasury TreasurySecretary Treasuries BondMarket Bonds WhiteHouse Congress
+ Senate Geopolitics MiddleEast Oil OilPrices CrudeOil OPEC Energy AI ArtificialIntelligence AIChips Chips ChipStocks
+ Semiconductors ExportControls TechStocks BigTech Earnings Banks Housing RetailSales ConsumerSpending""".split()}
+# Neutral words a tag may add to words that are in the headline (#BusanTradeDeal).
+FILLER = {"us", "trade", "policy", "secretary", "president", "economy", "talks", "data", "the", "of", "and"}
 COMMON = {"a", "an", "the", "and", "or", "of", "in", "on", "to", "for", "with", "as", "by", "at", "from", "its",
           "is", "are", "was", "after", "over", "than", "us", "u.s", "news", "hit", "hits", "market", "markets"}
 
@@ -36,11 +44,24 @@ tags: 3 to 5 hashtags people really search or follow for THIS news, best known f
 
 
 def _norm(s: str) -> str:
-    return re.sub(r"\s+", " ", s.replace("’", "'")).strip().lower()
+    return re.sub(r"\s+", " ", re.sub(r"\bU\.S\.?", "US", s.replace("’", "'"))).strip().lower()
 
 
 def _stems(s: str) -> set[str]:
     return {w[:5] for w in re.findall(r"[a-z]{2,}", _norm(s))}
+
+
+def _tag_ok(tag: str, headline: str) -> bool:
+    """Our own test of the tag's text; the model's word for where it came from is not enough."""
+    name = tag[1:]
+    parts = [p.lower() for p in re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+", name)]
+    if name.lower() in BANNED_TAGS or BANNED_WORDS.search(" ".join(parts)) or BANNED_WORDS.search(name):
+        return False
+    if name.lower() in TOPICS:
+        return True
+    words = _stems(headline) | set(re.findall(r"\d+", headline))
+    own = [p for p in parts if p not in FILLER]
+    return bool(own) and all(p[:5] in words for p in own)
 
 
 def check(answer: str, headline: str) -> dict:
@@ -50,7 +71,7 @@ def check(answer: str, headline: str) -> dict:
     tags: list[str] = []
     for t in d.get("tags") or []:
         tag, src = "#" + str(t["tag"]).lstrip("#").strip(), _norm(str(t["from"]))
-        ok = (re.fullmatch(r"#[A-Za-z][A-Za-z0-9]{1,24}", tag) and tag[1:].lower() not in BANNED_TAGS
+        ok = (re.fullmatch(r"#[A-Za-z][A-Za-z0-9]{1,24}", tag) and _tag_ok(tag, headline)
               and len(src) > 1 and src in head and tag.lower() not in {x.lower() for x in tags})
         if ok:
             tags.append(tag)
@@ -59,7 +80,8 @@ def check(answer: str, headline: str) -> dict:
     line = re.sub(r"\s+", " ", str(d.get("line") or "")).strip().rstrip(".")
     if not 10 <= len(line) <= LINE_MAX:
         raise ValueError(f"line length {len(line)}")
-    if re.search(r"[#@$]|https?:|www\.|\w\.(com|ai|io|net|org|trade)\b", line, re.I) or BANNED_WORDS.search(line):
+    # plain characters only, and nothing shaped like a web address ("U.S." and "3.4%" are fine)
+    if (re.search(r"[^\w\s.,:;'’\"“”%&()+\-–—−?!]|\b[\w-]+\.[^\W\d_]{2,}", line) or BANNED_WORDS.search(line)):
         raise ValueError(f"line not allowed: {line!r}")
     nums = re.findall(r"\d+(?:\.\d+)?", headline)
     nums += [f"{float(n):.{p}f}" for n in nums if "." in n for p in (1, 2)]
@@ -69,7 +91,7 @@ def check(answer: str, headline: str) -> dict:
     if not words or len(words - _stems(headline)) > len(words) / 3:
         raise ValueError(f"line strays from the headline: {line!r}")
     known = _stems(headline) | {c[:5] for c in COMMON}
-    for name in re.findall(r"(?<=\s)[A-Z][a-z]{2,}", line):
+    for name in re.findall(r"\b(?:[A-Z][a-z]{2,}|[A-Z]{2,})", line):
         if name.lower()[:5] not in known:
             raise ValueError(f"name not in the headline: {name!r}")
     return {"line": line, "tags": tags[:5]}
