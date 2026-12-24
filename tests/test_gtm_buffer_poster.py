@@ -494,3 +494,33 @@ def test_stuck_videos_are_listed_until_solved(e):
     e.feed(ok)
     e.sync()
     assert g._read("problems.json", {})["items"] == {}
+
+
+def test_one_a_day_channel(e):
+    e.buf.services.append(("youtube", "Reflex Trades"))
+    e.cfg = g.Settings({**RAW, "GTM_VIDEO_CHANNELS": "youtube_shorts", "GTM_VIDEO_ONE_A_DAY": "youtube_shorts",
+                        "GTM_VIDEO_SLOTS_YOUTUBE_SHORTS": "daily 15:00"})
+    past, live = signal(e, 1, day="2026-12-11"), signal(e, 2, at="2026-12-23T14:00:00+00:00")
+    e.now = WED.replace(hour=14, minute=17)
+    e.feed(past)
+    e.sync()
+    e.feed(past, live, signal(e, 3, day="2026-12-11", at="2026-12-01T00:00:00+00:00"))
+    e.sync()
+    assert e.due() == ["2026-12-23T20:00:00.000Z"]              # one queued at a time
+    e.now = WED.replace(hour=15, minute=10)
+    e.buf.state.update(status="sent", externalLink="u", sentAt="2026-12-23T20:19:00+00:00")   # sent 19 minutes late
+    e.sync()
+    assert e.due()[1:] == ["2026-12-24T20:00:00.000Z"]          # the live one is next, a day later, and says it is past
+    assert number(e.buf.created[1]) == "2" and e.buf.created[1]["text"].startswith("Past Reflex performance")
+
+
+def test_daily_limit_waits_instead_of_losing_the_video(e):
+    e.feed(item(e.out, 1))
+    e.buf.raise_create = g.Rejected("LimitReachedError: You have already scheduled the maximum")
+    e.sync()
+    assert not e.receipt() and "keep trying" in g._read("problems.json", {})["items"]["reflex:1"]["tiktok"] and not e.mails
+    g._write("receipts.json", {"items": {"reflex:1": {"tiktok": {"via": "buffer", "status": "failed", "post_id": None,
+        "at": "2026-12-23T12:00:00+00:00", "due": "x", "error": "LimitReachedError: full"}}}})   # from before this rule
+    e.buf.raise_create = None
+    e.sync()
+    assert e.receipt()["status"] == "scheduled"

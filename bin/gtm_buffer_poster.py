@@ -92,6 +92,7 @@ class Settings:
         self.pointer = raw.get("REFLEX_X_CTA_POINTER")
         self.spacing = timedelta(minutes=int(get("SPACING_MINUTES")))
         self.cleanup = timedelta(hours=float(get("CLEANUP_HOURS"))) if get("CLEANUP_HOURS") else None
+        self.one_a_day = {c.strip() for c in get("ONE_A_DAY").split(",") if c.strip()}
         self.slots = {c: self._slots(get("SLOTS_" + c.upper())) for c in self.channels}
         bad = [c for c in self.channels if c not in CHANNELS or not self.slots[c]]
         if bad:
@@ -405,7 +406,11 @@ def is_past(item: dict, now: datetime) -> bool:
 
 
 def due_time(item: dict, ch: str, cfg: Settings, taken: set[str], now: datetime) -> str:
-    """Live: now, spaced from the channel's other videos. Past: the next free slot."""
+    """Live: now, spaced from the channel's other videos. Past: the next free slot.
+    A one-a-day channel: always a slot, a day after its latest video."""
+    if ch in cfg.one_a_day:                     # Buffer counts 24 hours; the same time every day is fine
+        last = max((datetime.fromisoformat(t) for t in taken), default=now)
+        return next_slot(cfg.slots[ch], taken, max(now, last + timedelta(hours=23)) if taken else now)
     if is_past(item, now):
         return next_slot(cfg.slots[ch], taken, now)
     due = now + LIVE_LEAD
@@ -683,7 +688,8 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 return
             mine = [c[ch] for c in receipts["items"].values() if ch in c]
             if sum(r["status"] in ("scheduled", "creating", "unknown") and datetime.fromisoformat(r["at"]) > now
-                   for r in mine) >= MAX_QUEUED - (LIVE_ROOM if is_past(item, _now()) else 0):
+                   for r in mine) >= (
+                    1 if ch in cfg.one_a_day else MAX_QUEUED - (LIVE_ROOM if is_past(item, _now()) else 0)):
                 break                           # the rest go in as slots free up
             try:
                 news = news_for(item, seen) if cfg.ai_text and not item.get("final") else None
@@ -722,14 +728,14 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 _log("changed_before_sending", item=item["item_id"], channel=ch)
                 continue
             now = _now()                        # one clock for text and time: midnight may have passed
-            try:
-                ready = worded(item, ch, news, cfg, now)
+            due = due_time(item, ch, cfg, {r["due"] for r in mine}, now)
+            try:                                # a one-a-day channel may post it on a later day
+                ready = worded(item, ch, news, cfg, datetime.fromisoformat(due) if ch in cfg.one_a_day else now)
             except Exception as e:  # noqa: BLE001 - the next pass mails it
                 problems.setdefault(item["item_id"], {})[ch] = f"text can't be used: {type(e).__name__}: {str(e)[:200]}"
                 _log("wording_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
                 continue
             inp = post_input(ready, ch, target["id"], asset)
-            due = due_time(item, ch, cfg, {r["due"] for r in mine}, now)
             inp.update(mode="customScheduled", dueAt=due)
             r = {"via": via, "clip": item["media"]["clip"], "status": "creating", "post_id": None, "url": None,
                  "at": due.replace(".000Z", "+00:00"), "due": due, "fingerprint": mark}
@@ -739,6 +745,11 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 r.update(post_id=backs[via].create(inp), status="scheduled")
                 _log("scheduled", item=item["item_id"], channel=ch, due=due, post_id=r["post_id"])
             except Rejected as e:
+                if str(e).startswith(LIMIT):    # nothing was posted: its turn comes later
+                    _drop(receipts, item["item_id"], ch)
+                    problems.setdefault(item["item_id"], {})[ch] = f"waiting, it will keep trying: {str(e)[:200]}"
+                    _log("daily_limit", item=item["item_id"], channel=ch, error=str(e)[:200])
+                    break
                 r.update(status="failed", error=str(e)[:300])
             except Exception as e:  # noqa: BLE001 - it may be queued: never retry
                 r.update(status="unknown", error=str(e)[:300])
@@ -750,6 +761,16 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 alert(f"{ch}: check {via.title()} for a video", f"{item['item_id']}\n{r['error']}\n"
                       "It may be queued there; it will not be sent again.")
                 break
+
+
+LIMIT = "LimitReachedError"                     # Buffer's answer when a channel is full for the day
+
+
+def _drop(receipts: dict, item_id: str, ch: str) -> None:
+    del receipts["items"][item_id][ch]
+    if not receipts["items"][item_id]:
+        del receipts["items"][item_id]
+    _write("receipts.json", receipts)
 
 
 def clean_up(receipts: dict, now: datetime, cfg: Settings) -> None:
@@ -793,6 +814,9 @@ def sync(backs: dict, warned: set, cfg: Settings) -> None:
 
 def _sync(backs: dict, warned, cfg: Settings) -> None:
     receipts = _read("receipts.json", {"schema": "soljet.gtm_receipts/v1", "items": {}})
+    for item_id, ch in [(i, ch) for i, c in receipts["items"].items() for ch, r in c.items()
+                        if r["status"] == "failed" and not r["post_id"] and str(r.get("error")).startswith(LIMIT)]:
+        _drop(receipts, item_id, ch)            # refused for that day only
     follow_up(backs, receipts, _now())
     items = load_feed()
     cancel_undone(backs, items, receipts, _now())
