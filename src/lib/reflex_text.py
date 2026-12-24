@@ -38,6 +38,16 @@ def x_len(s: str) -> int:
     return sum(1 if any(a <= ord(c) <= b for a, b in _X_LIGHT) else 2 for c in s)
 
 
+# Never name the news source (owner's standard).
+_OUTLET = re.compile(
+    r"\b(?:reuters|bloomberg|cnbc|wsj|wall street journal|nyt|new york times|washington post|wapo|ft|financial times|"
+    r"axios|politico|semafor|punchbowl|the information|barron'?s|marketwatch|business insider|associated press|ap|afp|"
+    r"cnn|nbc|abc|cbs|msnbc|fox(?: news| business)?|bbc|sky(?: news)?|nikkei|kyodo|yonhap|xinhua|global times|cctv|caixin|scmp|"
+    r"al arabiya|al jazeera|al hadath|al mayadeen|fars|tasnim|irna|isna|mehr|spa|wam|tass|interfax|ria|ifx|n12|kan|ynet|"
+    r"haaretz|channel \d+|sources?|news)\b", re.I)
+_WHO = re.compile(r"([A-Z][^:.]{1,60}): (?=\S)")
+
+
 @dataclass
 class Signal:
     when: datetime              # when the news broke
@@ -62,12 +72,11 @@ class Signal:
         line = (self.news or {}).get("line")
         if not line:
             return plain_headline(self.headline)
-        line = plain_headline(line)
-        who = re.match(r"([A-Z][^:.]{2,60}): ", " ".join(self.headline.split()))
+        whole = plain_headline(self.headline, limit=1000)
+        line, who = plain_headline(line), _WHO.match(whole)
         if who and who[1].split()[-1].lower() not in line.lower():
             line = f"{who[1]}: {line}"          # a quote always says whose it is
-        said = plain_headline(self.headline).endswith("(reported)")
-        return line + (" (reported)" if said and not line.endswith("(reported)") else "")
+        return line + (" (reported)" if whole.endswith("(reported)") and not line.endswith("(reported)") else "")
 
 
 def plain_headline(h: str, limit: int = 110) -> str:
@@ -78,12 +87,22 @@ def plain_headline(h: str, limit: int = 110) -> str:
     h = re.sub(r"\b([\w-]+)\.(?=[^\W\d_]{2,}\b)", r"\1. ", h)
     h = " ".join(h.split())
     h = re.sub(r"(?:[\s,]*\$[A-Z]{1,6}\b\.?)+$", "", h).rstrip(" .")
+    who, sourced = _WHO.match(h), False
+    if who:
+        name = re.sub(r" to (.+)$", lambda m: "" if _OUTLET.search(m[1]) else m[0], who[1])
+        sourced = bool(_OUTLET.search(name))    # "Reuters: …", "Al Arabiya sources: …"
+        rest = h[who.end():]
+        h = rest[:1].upper() + rest[1:] if sourced else f"{name}: {rest}"
+    tail = re.search(r"\s+[-–—]\s+([^-–—]{2,60})$", h)
+    if tail and _OUTLET.search(tail[1]):        # "… - NBC, citing sources"
+        h, sourced = h[:tail.start()], True
+    h = re.sub(rf"(?!news|source){_OUTLET.pattern}(?:'s)?\s+(?=(?:news\s+)?(?:story|report|article|interview)\b)", "", h, flags=re.I)
     h, cut = re.subn(r"\s+[-–—]\s*[A-Z][\w.&' ]{1,30}$", "", h)               # "… - Some Outlet"
     h = re.sub(r"\$(?=[A-Z])", "", h).rstrip(" .")
     h = re.sub(r"\d+\.\d{3,}", lambda m: f"{float(m.group()):.1f}", h)
     if len(h) > limit:
         h = h[:limit].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
-    return h + (" (reported)" if cut else "")   # a report must not read as a fact
+    return h + (" (reported)" if cut or sourced else "")   # a report must not read as a fact
 
 
 def _stop(line: str) -> str:

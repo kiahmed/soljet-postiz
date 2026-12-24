@@ -56,3 +56,18 @@ def test_x_gets_a_benefit_tag_that_fits():
     x = t.for_x(sig("Nvidia gives Amazon a full year to pay for chips", past=True, news=None, extra_tags=["#Nvidia"]),
                 ["#AVeryVeryVeryLongBenefitTagThatNeverFits", "#GetTimeBack"], "Sign-up link in bio")
     assert t.x_len(x) <= 280 and x.endswith("#Reflex #Nvidia #GetTimeBack")
+
+
+@pytest.mark.parametrize("prefix,shown", [
+    ("Al Arabiya sources: ", ""), ("Fars News: ", ""), ("Reuters: ", ""), ("US Official to Al Jazeera: ", "US Official: "),
+    ("Nvidia $NVDA CEO Huang: ", "Nvidia NVDA CEO Huang: "), ("Fed's Waller: ", "Fed's Waller: ")])
+@pytest.mark.parametrize("news", [None, {"line": "Talks will go on", "tags": []}])
+def test_speakers_stay_and_news_sources_never_show(prefix, shown, news):
+    what = sig(prefix + "Talks will go on.", news=news).what
+    assert what == shown + "Talks will go on" + ("" if shown else " (reported)")
+
+
+def test_sources_at_the_end_or_inside_never_show():
+    assert t.plain_headline("Officials debate targets - NBC, citing sources") == "Officials debate targets (reported)"
+    assert t.plain_headline("Huang: Found out in NYT news story that X") == "Huang: Found out in news story that X"
+    assert t.plain_headline("Trump: Half-point cut - a big one - is coming") == "Trump: Half-point cut - a big one - is coming"
