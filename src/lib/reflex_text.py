@@ -63,6 +63,9 @@ class Signal:
         if not line:
             return plain_headline(self.headline)
         line = plain_headline(line)
+        who = re.match(r"([A-Z][^:.]{2,60}): ", " ".join(self.headline.split()))
+        if who and who[1].split()[-1].lower() not in line.lower():
+            line = f"{who[1]}: {line}"          # a quote always says whose it is
         said = plain_headline(self.headline).endswith("(reported)")
         return line + (" (reported)" if said and not line.endswith("(reported)") else "")
 
@@ -122,6 +125,9 @@ def for_x(s: Signal, benefit: list[str], pointer: str | None = None) -> str:
             "It trades the news for you, automatically.")
     short = f"Reflex read it as {view}{fast} and the market agreed. ${s.ticker} {s.side}: {_move(s)}."
     end = " ".join(x for x in (SHORT_NOTE, pointer) if x)
+    if pointer and x_len(f"{head}\n{short}\n{end}\n{' '.join(tags(s, 'x', benefit)[:3])}") > 280:
+        end = f"{SHORT_NOTE} Link in bio"       # room for a third hashtag
+        short = short.replace(" and the market agreed.", "; the market agreed.")
     all_tags = tags(s, "x", benefit)
 
     def build(h, body, k):
@@ -131,8 +137,11 @@ def for_x(s: Signal, benefit: list[str], pointer: str | None = None) -> str:
     tries = [(head, long, k) for k in (5, 4, 3)] + [(head, short, k) for k in (5, 4, 3, 2)]
     tries += [(bare, short, k) for k in (4, 3, 2)]
     for h, body, k in tries:
-        if x_len(build(h, body, k)) <= 280:
-            return build(h, body, k)
+        text = build(h, body, k)
+        if x_len(text) <= 280:
+            if not set(all_tags[:k]) & set(benefit):    # always say what Reflex does for you, if any tag fits
+                text += next((f" {b}" for b in benefit if x_len(f"{text} {b}") <= 280), "")
+            return text
     for k in (3, 2, 1, 0):                      # a long headline: shorten it, never the date, figures or note
         over = x_len(build(bare, short, k)) - 280
         cut = s.what if over <= 0 else s.what[:max(0, len(s.what) - over - 1)].rsplit(" ", 1)[0].rstrip(" ,;:.…") + "…"

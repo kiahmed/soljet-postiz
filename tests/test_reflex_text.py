@@ -44,3 +44,15 @@ def test_a_report_stays_a_report_and_a_miss_is_said():
 
 def test_no_links_from_a_headline():
     assert t.plain_headline("Amazon.com and C3.ai fall, S.Korea too https://a.b/c") == "Amazon and C3 fall, S. Korea too"
+
+
+def test_a_quote_keeps_its_speaker():
+    h = "US Commerce Secretary Lutnick: You can't let Nvidia off the hook."
+    assert sig(h, news={"line": "You can't let Nvidia off the hook", "tags": []}).what.startswith("US Commerce Secretary Lutnick: You")
+    assert sig(h, news={"line": "Lutnick: no letup on Nvidia", "tags": []}).what == "Lutnick: no letup on Nvidia"
+
+
+def test_x_gets_a_benefit_tag_that_fits():
+    x = t.for_x(sig("Nvidia gives Amazon a full year to pay for chips", past=True, news=None, extra_tags=["#Nvidia"]),
+                ["#AVeryVeryVeryLongBenefitTagThatNeverFits", "#GetTimeBack"], "Sign-up link in bio")
+    assert t.x_len(x) <= 280 and x.endswith("#Reflex #Nvidia #GetTimeBack")
