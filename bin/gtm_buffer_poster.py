@@ -39,6 +39,7 @@ import sys
 import threading
 import time as clock
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -506,6 +507,9 @@ _REALIZED = re.compile(r"Option figures(?: are the premium's best|: best premium
                        r"(?: of the alert)?, not a realized profit\.\s*")
 
 
+SITE = "https://reflex.facades.trade"
+
+
 def compose(item: dict, ch: str, news: dict | None, cfg: Settings, now: datetime) -> dict:
     """{text} or {title, description} for one channel. Raises when a signal's record
     is incomplete: it is never posted without its date and figures."""
@@ -530,6 +534,13 @@ def compose(item: dict, ch: str, news: dict | None, cfg: Settings, now: datetime
     if item.get("day"):                         # it may post on a later day
         d = date.fromisoformat(item["day"])
         body = re.sub(r"\bToday's\b", f"{d:%B} {d.day}'s", body)
+    if ch in ("linkedin", "youtube_shorts"):    # the channels whose text carries a link
+        url = f"{SITE}/?" + urllib.parse.urlencode({
+            "utm_source": ch.split("_")[0], "utm_medium": "social", "utm_campaign": "reflex",
+            "utm_content": re.sub(r"[^\w]+", "-", item["item_id"].removeprefix("reflex:"))})
+        body, n = re.subn(re.escape(SITE) + r"/?(?=\s|$)", lambda _: url, body)
+        if not n and SITE not in body:
+            body += f"\n\nStart free: {url}"
     texts = [body + (" " if ch == "x" else "\n\n") + " ".join(tags[:k]) for k in range(len(tags), 0, -1)] + [body]
     text = next((x for x in texts if ch != "x" or x_len(x) <= 280), body)
     return {"title": c["title"], field: text} if ch == "youtube_shorts" else {field: text}

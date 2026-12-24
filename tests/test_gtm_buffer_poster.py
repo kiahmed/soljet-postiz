@@ -524,3 +524,15 @@ def test_daily_limit_waits_instead_of_losing_the_video(e):
     e.buf.raise_create = None
     e.sync()
     assert e.receipt()["status"] == "scheduled"
+
+
+def test_intro_links_say_where_they_came_from(e):
+    i = {**item(e.out, 1), "item_id": "reflex:intro:why_reflex", "day": "2026-12-23"}
+    i["channels"]["linkedin"]["text"] = "Why Reflex."
+    i["channels"]["youtube_shorts"]["description"] = "Why Reflex.\n\nhttps://reflex.facades.trade/\n\n#Reflex"
+    text = lambda ch, f: g.worded(i, ch, None, e.cfg, WED)["channels"][ch][f]  # noqa: E731
+    tail = "&utm_medium=social&utm_campaign=reflex&utm_content=intro-why_reflex\n\n#Reflex"
+    assert "Start free: https://reflex.facades.trade/?utm_source=linkedin" + tail in text("linkedin", "text")
+    yt = text("youtube_shorts", "description")
+    assert "https://reflex.facades.trade/?utm_source=youtube" + tail in yt and yt.count("https://") == 1
+    assert "http" not in text("tiktok", "text") + text("x", "text")
