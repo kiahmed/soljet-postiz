@@ -587,7 +587,7 @@ def watch_drafts() -> None:
     failed: dict = {}
     while True:
         try:
-            if (STATE_DIR / "enabled").exists() and FEED.exists():
+            if FEED.exists():                   # also when the cloud does the posting: the board is here
                 write_drafts(settings(), failed)
         except Exception as e:  # noqa: BLE001
             _log("drafts_failed", error=f"{type(e).__name__}: {str(e)[:300]}")
@@ -634,6 +634,12 @@ def cancel_undone(backs: dict, items: list[dict], receipts: dict, now: datetime)
             if r["status"] != "scheduled" or now > datetime.fromisoformat(r["at"]):
                 continue
             item = by_id.get(item_id)
+            if r.get("imported"):               # queued by the laptop before the switch to the cloud
+                if item and not problem(item, ch):      # GTM sent the video here: from now on as usual
+                    del r["imported"]
+                    r["fingerprint"] = fingerprint(item, ch)
+                    _write("receipts.json", receipts)
+                continue
             if item and not problem(item, ch) and fingerprint(item, ch) == r["fingerprint"]:
                 continue
             try:

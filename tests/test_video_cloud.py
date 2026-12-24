@@ -237,3 +237,20 @@ def test_a_stuck_video_shows_in_the_bucket(w):
     w.missing = False
     v.handle(msg(at="2026-12-23T15:05:00Z"))
     assert w.status["status/problems.json"]["items"] == {}
+
+
+def test_switch_from_the_laptop_keeps_what_is_queued(w):
+    from ops.reflex.import_receipts import rows
+    r = {"via": "buffer", "clip": "/app/outbox/reflex/i1/clip.mp4", "status": "scheduled", "post_id": "laptop", "url": None,
+         "at": "2026-12-23T18:00:00+00:00", "due": "2026-12-23T18:00:00.000Z", "fingerprint": "other"}
+    old = "2026-12-23T14:00:00.000000+00:00"
+    for item_id, new in rows({"items": {"reflex:clip:1": {"tiktok": r}}}, "b"):
+        w.rows["video:" + item_id] = ("imported", {"at": old, "seen_at": old, "receipts": new})
+    v.tick()                                                   # before GTM's cloud-sync: untouched
+    assert not w.buf.deleted and not w.buf.created
+    v.handle(msg())                                            # the sync: adopted, not sent again
+    assert not w.buf.deleted and not w.buf.created
+    got = w.receipt()
+    assert got["post_id"] == "laptop" and "imported" not in got and got["clip"] == URI
+    v.handle(msg(event="video_withdrawn", at="2026-12-23T15:05:00Z"))
+    assert w.buf.deleted == ["laptop"]                         # and undoing it works as usual
