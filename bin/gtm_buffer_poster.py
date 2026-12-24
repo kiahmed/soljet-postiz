@@ -520,6 +520,9 @@ def compose(item: dict, ch: str, news: dict | None, cfg: Settings, now: datetime
     seed = int(hashlib.sha256(item["item_id"].encode()).hexdigest(), 16)
     tags = pick_tags(brand, [x for x in old if x not in brand], cfg.promo, [], seed=seed, promo_max=4)[:t.MAX_TAGS[ch]]
     body = _REALIZED.sub("", body).strip()
+    if item.get("day"):                         # it may post on a later day
+        d = date.fromisoformat(item["day"])
+        body = re.sub(r"\bToday's\b", f"{d:%B} {d.day}'s", body)
     texts = [body + (" " if ch == "x" else "\n\n") + " ".join(tags[:k]) for k in range(len(tags), 0, -1)] + [body]
     text = next((x for x in texts if ch != "x" or x_len(x) <= 280), body)
     return {"title": c["title"], field: text} if ch == "youtube_shorts" else {field: text}

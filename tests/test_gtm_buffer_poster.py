@@ -469,3 +469,11 @@ def test_posted_signals_file(e):
     before = f.stat().st_mtime_ns
     g.write_signals({"a": t, "b": t})
     assert f.stat().st_mtime_ns == before
+
+
+def test_an_intro_never_says_today(e):
+    i = {**item(e.out, 1), "item_id": "reflex:intro:what", "day": "2026-12-23"}
+    i["channels"]["tiktok"]["text"] = "Today's real alert: QQQ calls."
+    e.feed(i)
+    e.sync()
+    assert e.buf.created[0]["text"].startswith("December 23's real alert: QQQ calls.\n\n#Reflex")
