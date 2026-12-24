@@ -19,8 +19,8 @@ Never posts twice: the receipt is written BEFORE the post is created, and an
 unknown outcome (timeout, crash) is reported by email, not retried.
 
 Files, all in data/gtm_buffer/: receipts.json and posted_signals.json (GTM reads
-both; the second tells it which signals to make a live clip for), enabled (the
-on/off switch). Make targets: gtm-buffer-check / -preview / -up / -status / -down.
+both; the second tells it which signals to make a live clip for), news_text.json
+(headline line and hashtags from OpenRouter), enabled (the on/off switch). Make targets: gtm-buffer-check / -preview / -up / -status / -down.
 """
 from __future__ import annotations
 
@@ -78,6 +78,8 @@ class Settings:
         get = lambda k: str(raw.get("GTM_VIDEO_" + k) or "").strip()  # noqa: E731
         self.channels = [c.strip() for c in get("CHANNELS").split(",") if c.strip()]
         self.timing = get("TIMING")
+        self.ai_text = str(raw.get("REFLEX_AI_TEXT") or "").strip().lower() == "true"
+        self.promo = str(raw.get("REFLEX_PROMO_TAGS") or "").split()
         self.delay = timedelta(minutes=int(get("DELAY_MINUTES")))
         self.max_age = timedelta(hours=float(get("MAX_AGE_HOURS")))
         self.cleanup = timedelta(hours=float(get("CLEANUP_HOURS"))) if get("CLEANUP_HOURS") else None
@@ -409,6 +411,66 @@ def post_input(item: dict, ch: str, channel_id: str, asset) -> dict:
             "assets": [{"video": {"id": asset}}], "metadata": meta}
 
 
+# ------------------------------------------------------------- headline wording
+def news_for(item: dict, seen: dict, ask: bool = True) -> dict | None:
+    """{"line", "tags"} for the item's headline: one question per headline, kept in
+    news_text.json. `seen` lasts one sync: once every model has failed, the other
+    videos in it keep GTM's wording instead of waiting again."""
+    try:
+        facts = json.loads((Path(item["media"]["clip"]).parent / "manifest.json").read_text(encoding="utf-8"))["facts"]
+        head = " ".join(str(facts.get("headline") or "").split())
+        if not head:
+            return None
+        saved = _read("news_text.json", {})
+        if head in saved or seen.get("failed") or not ask:
+            return saved.get(head)
+        from src.lib import news_text
+        key = _watchdog()._dotenv().get("OPENROUTER_API_KEY")
+        if key:
+            os.environ.setdefault("OPENROUTER_API_KEY", key)
+        news = news_text.describe(head)
+        if news:
+            _write("news_text.json", {**saved, head: news})
+        else:
+            seen["failed"] = True
+        return news
+    except Exception as e:  # noqa: BLE001 - GTM's own wording is always good enough
+        _log("news_text_failed", item=item["item_id"], error=f"{type(e).__name__}: {str(e)[:200]}")
+        return None
+
+
+def with_news(item: dict, ch: str, news: dict | None, promo: list[str]) -> dict:
+    """The item with a "News hit" line on top and new hashtags at the end. Everything
+    between them (figures, link, disclosure) stays as approved."""
+    if not news:
+        return item
+    from src.lib.news_text import pick_tags
+    c = item["channels"][ch]
+    field = "description" if ch == "youtube_shorts" else "text"
+    m = re.search(r"(?:\s+#\w+)+\s*$", c[field])
+    body, old = (c[field][:m.start()], m.group().split()) if m else (c[field], [])
+    brand = ["#Reflex"] + (["#Shorts"] if ch == "youtube_shorts" else [])
+    tags = pick_tags(brand, news["tags"], promo, old, seed=int(hashlib.sha256(item["item_id"].encode()).hexdigest(), 16))
+    tags = tags[:len(brand) + 4]                # TikTok and Instagram allow five
+
+    def build(line: str, n: int) -> dict:
+        text = f"{line}{body}{' ' if ch == 'x' else chr(10) * 2}{' '.join(tags[:n])}"
+        new = {**c, field: text, "hashtags": tags[:n]}
+        title = f"{news['line']} | {c.get('title')}"
+        if ch == "youtube_shorts" and len(title) <= 100:
+            new["title"] = title
+        return {**item, "channels": {**item["channels"], ch: new}}
+
+    line = f"News hit: {news['line']}.\n"
+    # X has little room: a news tag and a promo tag matter more than the line
+    tries = [(line, n) for n in range(len(tags), 2, -1)] + [("", n) for n in range(len(tags), 1, -1)]
+    for t in tries:
+        new = build(*t)
+        if not problem(new, ch):
+            return new
+    return item
+
+
 # ------------------------------------------------------------------------ sync
 def follow_up(backs: dict, receipts: dict, now: datetime) -> None:
     """After its slot, turn a 'scheduled' receipt into published (with the link) or failed."""
@@ -471,7 +533,7 @@ def cancel_undone(backs: dict, items: list[dict], receipts: dict, now: datetime)
 
 def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, warned: set, cfg: Settings) -> None:
     accounts: dict[str, tuple] = {}
-    live = None
+    live, seen = None, {}
     for ch in cfg.channels:
         via = CHANNELS[ch]["via"]
         for item in candidates(items, ch, receipts):
@@ -489,7 +551,8 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                     _log("not_connected", channel=ch)
                     break
                 mark = fingerprint(item, ch)
-                inp = post_input(item, ch, target["id"], backs[via].upload(org, Path(item["media"]["clip"])))
+                worded = with_news(item, ch, news_for(item, seen), cfg.promo) if cfg.ai_text else item
+                inp = post_input(worded, ch, target["id"], backs[via].upload(org, Path(item["media"]["clip"])))
                 live = live if live is not None else live_times(items, cfg)
             except Exception as e:  # noqa: BLE001 - nothing sent yet: tried again on the next pass
                 _log("prepare_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
@@ -624,6 +687,8 @@ def preview() -> None:
         for i in candidates(items, ch, receipts):
             due = due_time(i, ch, cfg, live, taken, now)
             taken.add(due)
+            if cfg.ai_text:                     # wording not written yet shows as GTM's
+                i = with_news(i, ch, news_for(i, {}, ask=False), cfg.promo)
             print(due, i["item_id"], json.dumps(post_input(i, ch, "<channel>", "<clip>"), indent=1, ensure_ascii=False))
         for i in items:
             why = problem(i, ch)

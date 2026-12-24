@@ -60,7 +60,7 @@ from src.lib.funnel import tag_links  # noqa: E402
 from src.lib.postiz_client import PostizClient  # noqa: E402
 from src.lib.sources.reflex_posts import ReflexPostsDB  # noqa: E402
 from src.lib.thread import max_chars_for_channel  # noqa: E402
-from src.lib import posted_log  # noqa: E402
+from src.lib import news_text, posted_log  # noqa: E402
 
 TIER_ID = "reflex"
 BRAND_TAGS = ("#reflex", "#facadesreflex")      # never trimmed (case-insensitive)
@@ -291,6 +291,10 @@ def post_tags(tier, row: dict) -> list[str]:
     tags = [t for t in (row.get("hashtags") or []) if t]
     brand = tags[:2] or ["#Reflex", "#FacadesReflex"]   # Reflex's doc: first two are brand
     promo = (tier.raw.get("REFLEX_PROMO_TAGS") or "").split()
+    news = (row.get("news") or {}).get("tags")
+    if news:
+        return news_text.pick_tags(brand[:1], news, promo, [], seed=int(row.get("id") or 0))
+    promo = promo[:2]
     out: list[str] = []
     for t in brand + promo + tags[2:]:
         if t.lower() not in {x.lower() for x in out}:
@@ -318,7 +322,23 @@ def compose_for_channel(tier, label: str, row: dict) -> str:
     tags = trim_tags(post_tags(tier, row), max_tags=max_tags)
     if label.upper() == "X":
         return f"{text} {' '.join(tags)}".strip()
+    line = (row.get("news") or {}).get("line")
+    if line:
+        text = f"News hit: {line}.\n\n{text}"
     return f"{text}\n\n{' '.join(tags)}" if tags else text
+
+
+def with_news(tier, row: dict) -> dict:
+    """The row plus "news" (a headline line and tags from OpenRouter's free models);
+    unchanged when it is off or no model gave a usable answer."""
+    if str(tier.raw.get("REFLEX_AI_TEXT") or "false").strip().lower() != "true":
+        return row
+    try:
+        news = news_text.describe(str(row.get("headline") or ""))
+    except Exception as e:  # noqa: BLE001 - never lose a post over its wording
+        _log("news_text_failed", error=f"{type(e).__name__}: {str(e)[:200]}")
+        news = None
+    return {**row, "news": news} if news else row
 
 
 def alt_text(tier, row: dict) -> str:
@@ -520,6 +540,7 @@ def process_event(raw_evt: dict, *, tier, dedupe: Dedupe, db: ReflexPostsDB | No
         if not row:
             result["reason"] = "no unposted row (already posted or missing)"
             return result
+        row = with_news(tier, row)
         png = _write_png(event_id, row.get("image_png"))
         # Preview both standard channels even before any account is connected.
         preview = labels or ["X", "LinkedIn"]
@@ -539,7 +560,12 @@ def process_event(raw_evt: dict, *, tier, dedupe: Dedupe, db: ReflexPostsDB | No
         return result
 
     try:
+        # Minutes, with slow free models: done before the row is locked.
+        draft = db.peek(post_id)
+        news = with_news(tier, draft).get("news") if draft and not quality_gate(tier, draft) else None
         with db.claim(post_id) as (row, mark_posted):
+            if row and news:
+                row = {**row, "news": news}
             if not row:
                 result["reason"] = "no unposted row (already posted, missing, or held by another worker)"
                 return result

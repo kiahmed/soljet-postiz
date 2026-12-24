@@ -78,6 +78,7 @@ SUB="${SUB:-facades.reflex-signal-posts.postiz}"
 SECRET_POSTIZ="${POSTIZ_API_KEY_SECRET:-$(envget POSTIZ_API_KEY_SECRET)}"
 SECRET_POSTIZ="${SECRET_POSTIZ:-postiz-api-key}"
 SECRET_DEDUPE_DB="poster-dedupe-db-url-${PRODUCT}"
+SECRET_OPENROUTER="openrouter-api-key"      # headline wording (src/lib/news_text.py)
 
 run(){ if [ "${DRY:-}" = 1 ]; then printf '  + %s\n' "$*"; else "$@"; fi; }
 gc(){ run gcloud "$@" --project="$PROJECT"; }
@@ -106,7 +107,7 @@ ensure_sa(){
     2>/dev/null || echo "   (exists)"
   gc iam service-accounts add-iam-policy-binding "$RUNTIME_SA" \
     --member="serviceAccount:${DEPLOYER_SA}" --role="roles/iam.serviceAccountUser"
-  for s in "$SECRET_POSTIZ" "$SECRET_DEDUPE_DB"; do
+  for s in "$SECRET_POSTIZ" "$SECRET_DEDUPE_DB" "$SECRET_OPENROUTER"; do
     gc secrets add-iam-policy-binding "$s" \
       --member="serviceAccount:${RUNTIME_SA}" \
       --role="roles/secretmanager.secretAccessor" 2>/dev/null \
@@ -158,9 +159,9 @@ deploy_poster(){
     --image="$img" \
     --no-allow-unauthenticated \
     --service-account="$RUNTIME_SA" \
-    --memory=512Mi --cpu=1 --timeout=120 \
+    --memory=512Mi --cpu=1 --timeout=600 \
     --set-env-vars="GCP_PROJECT=${PROJECT},REFLEX_PUBSUB_SUBSCRIPTION=${SUB},POSTIZ_API_URL=https://dev.arboryx.ai${chan_env}" \
-    --set-secrets="POSTIZ_API_KEY=${SECRET_POSTIZ}:latest,REFLEX_POSTER_DEDUPE_DB_URL=${SECRET_DEDUPE_DB}:latest"
+    --set-secrets="POSTIZ_API_KEY=${SECRET_POSTIZ}:latest,REFLEX_POSTER_DEDUPE_DB_URL=${SECRET_DEDUPE_DB}:latest,OPENROUTER_API_KEY=${SECRET_OPENROUTER}:latest"
   # Pub/Sub push (auth as RUNTIME_SA) invokes the poster:
   gc run services add-iam-policy-binding "$POSTER_SVC" --region="$REGION" \
     --member="serviceAccount:${RUNTIME_SA}" --role="roles/run.invoker"
@@ -192,14 +193,15 @@ deploy_pubsub(){
     [ "${DRY:-}" = 1 ] && push_url="https://${POSTER_SVC}-REPLACE.a.run.app" \
       || { echo "  ! $POSTER_SVC not deployed yet — run --poster-only first"; return 1; }
   fi
-  # ack-deadline 120: a push holds the row lock while it uploads + posts.
+  # ack-deadline 600 (the maximum): the free text models may take up to 7 minutes
+  # (OPENROUTER_BUDGET_S), then it uploads + posts.
   gc pubsub subscriptions create "$SUB" \
     --topic="$TOPIC" \
     --message-filter="attributes.product=\"${PRODUCT}\"" \
     --push-endpoint="${push_url}/" \
     --push-auth-service-account="$RUNTIME_SA" \
-    --ack-deadline=120 --min-retry-delay=10s --max-retry-delay=300s 2>/dev/null \
-  || gc pubsub subscriptions update "$SUB" \
+    --ack-deadline=600 --min-retry-delay=10s --max-retry-delay=300s 2>/dev/null \
+  || gc pubsub subscriptions update "$SUB" --ack-deadline=600 \
     --push-endpoint="${push_url}/" \
     --push-auth-service-account="$RUNTIME_SA"
   gc pubsub subscriptions add-iam-policy-binding "$SUB" \

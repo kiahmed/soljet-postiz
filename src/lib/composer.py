@@ -13,6 +13,7 @@ import os
 import re
 from datetime import datetime, timedelta, timezone
 
+from . import openrouter
 from .card_to_graph import card_to_graph_spec
 from .config_loader import Tier, context_chain
 from .llm import chat as llm_chat
@@ -243,7 +244,7 @@ def _read_context(tier: Tier) -> str:
 
 
 def _llm_rewrite(system_text: str, draft: str, *, max_chars: int = 280) -> str | None:
-    """Voice-aligned rewrite via the unified LLM router (OpenAI → Gemini fallback)."""
+    """Voice-aligned rewrite: OpenRouter's free models (OPENROUTER_REWRITES=true), else the LLM router (OpenAI → Gemini)."""
     user_prompt = (
         f"Rewrite the draft below in the voice from the system context. "
         f"Keep it under ~{max_chars} characters (X-friendly).\n"
@@ -257,7 +258,23 @@ def _llm_rewrite(system_text: str, draft: str, *, max_chars: int = 280) -> str |
         f"Output the rewritten post only — no preamble, no quotes around it.\n\n"
         f"DRAFT:\n{draft}"
     )
-    return llm_chat(system_text, user_prompt, max_tokens=512)
+    def accept(text: str) -> str:
+        text = text.strip().strip('"').strip()
+        nums, urls = r"\d+(?:[.,]\d+)*", r"https?://\S+"
+        if not text or len(text) > max_chars * 1.15:
+            raise ValueError(f"length {len(text)}")
+        if set(re.findall(nums, text)) - set(re.findall(nums, draft)):
+            raise ValueError("number not in the draft")
+        if set(re.findall(urls, text)) != set(re.findall(urls, draft)):
+            raise ValueError("links changed")
+        if set(re.findall(r"#\w+", text)) - set(re.findall(r"#\w+", draft)):
+            raise ValueError("hashtag added")
+        return text
+
+    free = None
+    if os.getenv("OPENROUTER_REWRITES", "false").lower() == "true":
+        free = openrouter.chat(system_text, user_prompt, accept=accept)
+    return free or llm_chat(system_text, user_prompt, max_tokens=512)
 
 
 # ---------- hashtags ----------
