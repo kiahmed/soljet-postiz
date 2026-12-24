@@ -329,6 +329,16 @@ def test_past_signal_says_so_with_its_date(e):
     assert x.startswith("Past Reflex performance, Dec 11: ") and e.due()[0] == SAT_5PM
 
 
+@pytest.mark.parametrize("bad", [{"day": "Dec 11"}, {"text": "a" * 2200}])
+def test_a_bad_text_holds_up_nobody_else(e, bad):
+    a, b = signal(e, 1, day=bad.get("day", "2026-12-11")), signal(e, 2, day="2026-12-11", at="2026-12-01T00:00:00+00:00")
+    a["channels"]["tiktok"]["text"] = bad.get("text", "tt 1")
+    e.feed(a, b)
+    e.sync()
+    e.sync()
+    assert [c["text"].split()[-1] for c in e.buf.created] == ["2"] and len(e.mails) == 1
+
+
 def test_past_date_is_never_dropped(e):
     i = signal(e, day="2026-12-11")
     day = g.past_day(i, WED)

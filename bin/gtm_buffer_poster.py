@@ -592,6 +592,15 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                    for r in mine) >= MAX_QUEUED:
                 break                           # the rest go in as slots free up
             try:
+                worded = with_news(item, ch, news_for(item, seen) if cfg.ai_text else None, cfg.promo,
+                                   past_day(item, _now()))
+            except Exception as e:  # noqa: BLE001 - this video only; the ones behind it still go
+                _log("wording_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
+                if (item["item_id"], ch, "text") not in warned:
+                    warned.add((item["item_id"], ch, "text"))
+                    alert(f"{ch}: a video's text can't be used", f"{item['item_id']}\n{str(e)[:300]}")
+                continue
+            try:
                 if via not in accounts:
                     org = backs[via].org()
                     accounts[via] = org, backs[via].channels(org)
@@ -601,7 +610,6 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                     _log("not_connected", channel=ch)
                     break
                 mark = fingerprint(item, ch)
-                worded = with_news(item, ch, news_for(item, seen) if cfg.ai_text else None, cfg.promo, past_day(item, _now()))
                 inp = post_input(worded, ch, target["id"], backs[via].upload(
                     org, STORE.clip_file(item) if STORE else Path(item["media"]["clip"])))
             except Exception as e:  # noqa: BLE001 - nothing sent yet: tried again on the next pass
