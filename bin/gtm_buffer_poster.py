@@ -672,8 +672,8 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
     accounts: dict[str, tuple] = {}
     seen: dict = {}
     for item in items:                          # an approved video must never be skipped silently
-        why = {ch: p for ch in cfg.channels
-               if ch not in receipts["items"].get(item["item_id"], {}) and (p := problem(item, ch))}
+        why = {ch: p for ch in cfg.channels     # "held": the owner approved it without this channel
+               if ch not in (item.get("held") or {}) and ch not in receipts["items"].get(item["item_id"], {}) and (p := problem(item, ch))}
         if why:
             problems[item["item_id"]] = dict(why)
         key = (item["item_id"], hashlib.sha256(json.dumps(why).encode()).hexdigest()[:8])
@@ -839,7 +839,7 @@ def _sync(backs: dict, warned, cfg: Settings) -> None:
     finally:                                    # rebuilt on every pass: solved ones drop out
         for i in items:
             for ch, r in receipts["items"].get(i["item_id"], {}).items():
-                if r["status"] in ("failed", "unknown"):
+                if r["status"] in ("failed", "unknown") and ch not in (i.get("held") or {}):
                     problems.setdefault(i["item_id"], {})[ch] = _stuck(r)
         data = {"schema": "soljet.gtm_problems/v1", "at": _now().isoformat(timespec="seconds"), "items": problems}
         if STORE:

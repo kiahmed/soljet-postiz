@@ -562,3 +562,16 @@ def test_a_withdrawn_video_clears_a_refusal_but_not_a_failed_publish(e, post_id,
     e.feed()
     e.sync()
     assert bool(e.receipt()) is kept
+
+
+def test_a_channel_the_owner_left_out_is_no_alarm_and_can_be_added_later(e):
+    e.cfg = g.Settings({**RAW, "GTM_VIDEO_CHANNELS": "tiktok,x"})
+    full, held = item(e.out, 1), item(e.out, 1, held={"x": "x: the text is 284 characters, the limit is 280"})
+    del held["channels"]["x"]
+    e.feed(held)
+    e.sync()
+    assert [c["channelId"] for c in e.buf.created] == ["tiktok"] and not e.mails
+    assert g._read("problems.json", {})["items"] == {}
+    e.feed(full)                                # undone and approved again, now with X
+    e.sync()
+    assert [c["channelId"] for c in e.buf.created] == ["tiktok", "x"] and not e.buf.deleted
