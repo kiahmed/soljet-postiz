@@ -62,6 +62,7 @@ from src.lib.postiz_client import PostizClient  # noqa: E402
 from src.lib.sources.reflex_posts import ReflexPostsDB  # noqa: E402
 from src.lib.thread import max_chars_for_channel  # noqa: E402
 from src.lib import news_text, posted_log, reflex_text  # noqa: E402
+from src.lib.xlen import x_len  # noqa: E402
 
 TIER_ID = "reflex"
 BRAND_TAGS = ("#reflex", "#facadesreflex")      # never trimmed (case-insensitive)
@@ -143,16 +144,6 @@ def _post_id(evt: dict) -> int | None:
 
 
 # --------------------------------------------------------------- composition
-# X's weighted length (twitter-text v3): these code-point ranges weigh 1, all
-# else (CJK, emoji, …) weighs 2. Reflex already fits `caption` this way — we
-# only re-check it so a trimmed/fallback rebuild can't go over.
-_X_LIGHT = ((0, 4351), (8192, 8205), (8208, 8223), (8242, 8247))
-
-
-def x_len(s: str) -> int:
-    return sum(1 if any(a <= ord(ch) <= b for a, b in _X_LIGHT) else 2 for ch in s)
-
-
 def _is_brand(tag: str) -> bool:
     return tag.lower() in BRAND_TAGS
 

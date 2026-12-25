@@ -47,6 +47,8 @@ from zoneinfo import ZoneInfo
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
+from src.lib.post_rules import broken  # noqa: E402
+
 ET = ZoneInfo("America/New_York")
 FEED = Path("/mnt/c/soljet_dev/GTM-platfrom/outbox/reflex/feed.json")
 STATE_DIR = REPO_ROOT / "data" / "gtm_buffer"
@@ -313,12 +315,6 @@ def approved_text(item: dict) -> dict:
     return {**item, "channels": chans}
 
 
-def x_len(text: str) -> int:
-    """X counts emoji, arrows and other wide characters as two."""
-    return sum(1 if ord(c) <= 0x10FF or 0x2000 <= ord(c) <= 0x200D or 0x2010 <= ord(c) <= 0x201F
-               or 0x2032 <= ord(c) <= 0x2037 else 2 for c in text)
-
-
 def problem(item: dict, ch: str) -> str | None:
     """Why this item can't go to this channel (None = it can)."""
     c = (item.get("channels") or {}).get(ch)
@@ -328,23 +324,11 @@ def problem(item: dict, ch: str) -> str | None:
         return "open compliance issues"
     if not isinstance(item.get("ai_generated"), bool):
         return "ai_generated missing"
-    if ch == "youtube_shorts":
-        title = c.get("title") or ""
-        if not title or len(title) > 100 or "<" in title or ">" in title:
-            return "bad YouTube title"
-        if not c.get("description") or len(c["description"]) > 5000:
-            return "bad YouTube description"
-        if (c.get("category") or "Education") not in YT_CATEGORIES:
-            return f"unknown YouTube category {c['category']!r}"
-    elif not c.get("text") or len(c["text"]) > (3000 if ch == "linkedin" else 2200):
-        return "text missing or too long"
-    if ch == "x":
-        if x_len(c["text"]) > 280:
-            return "X text over 280"
-        if re.search(r"https?://|www\.|\b[\w-]+\.[^\W\d_]{2,}\b", c["text"], re.I):
-            return "link in the X text (X charges 13x for it)"
-        if len(re.findall(r"\$[A-Za-z]{1,6}\b", c["text"])) > 1:
-            return "more than one cashtag in the X text (X refuses it)"
+    if ch == "youtube_shorts" and (c.get("category") or "Education") not in YT_CATEGORIES:
+        return f"unknown YouTube category {c['category']!r}"
+    why = broken(ch, c.get("description" if ch == "youtube_shorts" else "text"), c.get("title"))
+    if why:
+        return why
     if STORE:
         return STORE.clip_problem(item)
     clip = Path((item.get("media") or {}).get("clip") or "/nonexistent").resolve()
@@ -542,7 +526,7 @@ def compose(item: dict, ch: str, news: dict | None, cfg: Settings, now: datetime
         if not n and SITE not in body:
             body += f"\n\nStart free: {url}"
     texts = [body + (" " if ch == "x" else "\n\n") + " ".join(tags[:k]) for k in range(len(tags), 0, -1)] + [body]
-    text = next((x for x in texts if ch != "x" or x_len(x) <= 280), body)
+    text = next((x for x in texts if not broken(ch, x, c.get("title"))), body)     # worded() says what is wrong
     return {"title": c["title"], field: text} if ch == "youtube_shorts" else {field: text}
 
 
@@ -647,6 +631,12 @@ def cancel_undone(backs: dict, items: list[dict], receipts: dict, now: datetime)
     by_id = {i["item_id"]: i for i in items}
     for item_id, chans in list(receipts["items"].items()):
         for ch, r in list(chans.items()):
+            if r["status"] == "failed" and not r["post_id"]:    # refused, so never posted: a withdrawn or
+                item = by_id.get(item_id)                       # changed video gets a new try
+                if not item or not problem(item, ch) and fingerprint(item, ch) != r.get("fingerprint"):
+                    _drop(receipts, item_id, ch)
+                    _log("refusal_cleared", item=item_id, channel=ch, undone=item is None)
+                continue
             if r["status"] != "scheduled" or now > datetime.fromisoformat(r["at"]):
                 continue
             item = by_id.get(item_id)
@@ -777,6 +767,18 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
 LIMIT = "LimitReachedError"                     # Buffer's answer when a channel is full for the day
 
 
+def _stuck(r: dict) -> str:
+    """A receipt that will not move by itself, in words for the owner."""
+    who, why = r["via"].title(), re.sub(r"\s+", " ", str(r.get("error") or "no reason given"))
+    said = re.search(r'"(?:message|msg|error)"\s*:\s*"([^"]+)"', why)
+    why = (said[1] if said else why)[:200]
+    if r["status"] == "unknown":
+        return f"check {who}: it may be queued there, so it is not sent again ({why})"
+    if r["post_id"]:
+        return f"failed while publishing, not posted again: {why}"
+    return f"{who} refused it: {why}. Undo the approval, then approve the new text"
+
+
 def _drop(receipts: dict, item_id: str, ch: str) -> None:
     del receipts["items"][item_id][ch]
     if not receipts["items"][item_id]:
@@ -835,6 +837,10 @@ def _sync(backs: dict, warned, cfg: Settings) -> None:
     try:
         queue_new(backs, items, receipts, _now(), warned, cfg, problems)
     finally:                                    # rebuilt on every pass: solved ones drop out
+        for i in items:
+            for ch, r in receipts["items"].get(i["item_id"], {}).items():
+                if r["status"] in ("failed", "unknown"):
+                    problems.setdefault(i["item_id"], {})[ch] = _stuck(r)
         data = {"schema": "soljet.gtm_problems/v1", "at": _now().isoformat(timespec="seconds"), "items": problems}
         if STORE:
             STORE.problems = data

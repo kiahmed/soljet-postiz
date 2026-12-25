@@ -536,3 +536,29 @@ def test_intro_links_say_where_they_came_from(e):
     yt = text("youtube_shorts", "description")
     assert "https://reflex.facades.trade/?utm_source=youtube" + tail in yt and yt.count("https://") == 1
     assert "http" not in text("tiktok", "text") + text("x", "text")
+
+
+def test_a_refused_video_is_shown_and_gets_a_new_try_once_changed(e):
+    e.feed(item(e.out, 1))
+    e.buf.raise_create = g.Rejected('400 Bad Request for https://p/posts body: {"message":"post is too long, please fix it"}')
+    e.sync()
+    e.sync()
+    assert len(e.buf.created) == 1 and e.receipt()["status"] == "failed"        # the same text is not tried again
+    why = g._read("problems.json", {})["items"]["reflex:1"]["tiktok"]
+    assert why.startswith("Buffer refused it: post is too long, please fix it.")
+    e.buf.raise_create = None
+    changed = item(e.out, 1)
+    changed["channels"]["tiktok"]["text"] = "shorter"
+    e.feed(changed)
+    e.sync()
+    assert e.receipt()["status"] == "scheduled" and g._read("problems.json", {})["items"] == {}
+
+
+@pytest.mark.parametrize("post_id,kept", [(None, False), ("p9", True)])
+def test_a_withdrawn_video_clears_a_refusal_but_not_a_failed_publish(e, post_id, kept):
+    r = {"via": "buffer", "status": "failed", "post_id": post_id, "url": None, "error": "x", "fingerprint": "f",
+         "clip": "c", "at": "2026-12-23T10:00:00+00:00", "due": "2026-12-23T10:00:00.000Z"}
+    g._write("receipts.json", {"items": {"reflex:1": {"tiktok": r}}})
+    e.feed()
+    e.sync()
+    assert bool(e.receipt()) is kept

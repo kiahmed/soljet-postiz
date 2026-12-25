@@ -15,6 +15,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from src.lib.news_text import pick_tags
+from src.lib.xlen import x_len
 
 ET = ZoneInfo("America/New_York")
 SLOGAN = "News breaks. Reflex flexes."
@@ -31,12 +32,6 @@ BENEFITS = (
 )
 # TikTok and Instagram take five hashtags; X takes what fits.
 MAX_TAGS = {"tiktok": 5, "instagram_reels": 5, "linkedin": 8, "youtube_shorts": 9, "x": 5}
-_X_LIGHT = ((0, 4351), (8192, 8205), (8208, 8223), (8242, 8247))
-
-
-def x_len(s: str) -> int:
-    return sum(1 if any(a <= ord(c) <= b for a, b in _X_LIGHT) else 2 for c in s)
-
 
 # Never name the news source (owner's standard).
 _OUTLET = re.compile(
@@ -85,7 +80,10 @@ def plain_headline(h: str, limit: int = 110) -> str:
     h = re.sub(r"https?://\S+|www\.\S+", "", h)          # X charges 13x for a post with a link
     h = re.sub(r"\b([\w-]+)\.(?:com|trade|ai|io|net|org|co)\b(?:/\S*)?", r"\1", h, flags=re.I)
     h = re.sub(r"\b([\w-]+)\.(?=[^\W\d_]{2,}\b)", r"\1. ", h)
-    h = " ".join(h.split())
+    h = re.sub(r"\s*[-=]+>\s*", " to ", h)                # YouTube and Postiz take no < or >
+    h = re.sub(r"<\s*(?=[$\d])", "under ", h)
+    h = re.sub(r">\s*(?=[$\d])", "over ", h)
+    h = " ".join(re.sub("[<>]", " ", h).split())
     h = re.sub(r"(?:[\s,]*\$[A-Z]{1,6}\b\.?)+$", "", h).rstrip(" .")
     who, sourced = _WHO.match(h), False
     if who:

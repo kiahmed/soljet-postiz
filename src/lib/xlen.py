@@ -7,6 +7,11 @@ query included) OR its twitter-text weighted length exceeds 280. Plain
 charges 2 for every char outside X's weight-1 ranges (↳ → are 2; — is 1) while
 a URL is a flat 23. Mirrors libraries/helpers/src/utils/count.length.ts +
 posts.service.ts `tooLong` (max of the two).
+
+Postiz measures the text after turning it into HTML (strip.html.validation.ts:
+a text without <p> comes back escaped), so "&" costs 5, "<" and ">" 4 and a
+no-break space 6. X itself counts them as 1 and shows them normally. An "S&P"
+post of 280 was refused for this on 2026-12-25.
 """
 from __future__ import annotations
 
@@ -24,6 +29,24 @@ def _weighted(text: str) -> int:
     return n
 
 
+def utf16_len(text: str) -> int:
+    """How JavaScript, Buffer and TikTok count: an emoji is 2."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _escaped(text: str) -> str:
+    for ch, html in (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("\u00a0", "&nbsp;")):
+        text = text.replace(ch, html)
+    return text
+
+
+def postiz_len(text: str) -> int:
+    """What Postiz compares to a channel's limit (LinkedIn 3000)."""
+    return utf16_len(_escaped(text))
+
+
 def x_len(text: str) -> int:
-    """max(UTF-16 length, twitter-text weighted length) — what Postiz compares to 280."""
-    return max(len(text.encode("utf-16-le")) // 2, _weighted(text))
+    """What Postiz compares to 280: max(UTF-16 length, twitter-text weighted length).
+    The only X counter in this repo."""
+    text = _escaped(text)
+    return max(utf16_len(text), _weighted(text))
