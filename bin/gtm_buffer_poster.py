@@ -713,7 +713,7 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 break                           # the rest go in as slots free up
             try:
                 news = news_for(item, seen) if cfg.ai_text and not item.get("final") else None
-                worded(item, ch, news, cfg, _now())    # usable? before the upload
+                first = worded(item, ch, news, cfg, _now())    # usable? before the upload
             except Exception as e:  # noqa: BLE001 - this video only; the ones behind it still go
                 problems.setdefault(item["item_id"], {})[ch] = f"text can't be used: {type(e).__name__}: {str(e)[:200]}"
                 _log("wording_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
@@ -726,7 +726,8 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 due = due_time(item, ch, cfg, {r["due"] for r in mine}, now)
                 receipts["items"].setdefault(item["item_id"], {})[ch] = {
                     "via": via, "clip": item["media"]["clip"], "status": "scheduled", "post_id": None, "url": None,
-                    "at": due.replace(".000Z", "+00:00"), "due": due, "fingerprint": fingerprint(item, ch)}
+                    "at": due.replace(".000Z", "+00:00"), "due": due, "fingerprint": fingerprint(item, ch),
+                    "text": _text(first, ch)}   # fixed now, as it is when Postiz queues a post
                 _write("receipts.json", receipts)
                 _log("scheduled", item=item["item_id"], channel=ch, due=due, via=via)
                 continue
@@ -834,8 +835,6 @@ def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict) -> N
         if not item:
             continue
         try:
-            text = _text(worded(item, ch, news_for(item, {}, ask=False) if cfg.ai_text and not item.get("final") else None,
-                                cfg, _now()), ch)
             media = backs["direct"].upload(ch, STORE.clip_file(item), STORE.seconds_left() - 90)
         except MissingKey as e:
             later(f"{_who(r, ch)} can't be reached: {e}")
@@ -846,10 +845,10 @@ def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict) -> N
         if not current():
             _log("changed_before_sending", item=item_id, channel=ch)
             continue
-        r.update(status="creating", text=text)
+        r["status"] = "creating"
         _write("receipts.json", receipts)
         try:
-            pid, url = backs["direct"].platform(ch).post(text, media)
+            pid, url = backs["direct"].platform(ch).post(r["text"], media)
             r.pop("error", None)
             r.update(status="published", post_id=pid, url=url, at=_now().isoformat(timespec="seconds"))
             _log("published", item=item_id, channel=ch, url=url, via="direct")

@@ -161,7 +161,7 @@ class X:
         return mid
 
     def post(self, text: str, media: str | None, alt: str = "", reply_to: str | None = None) -> tuple[str, str]:
-        body = {"text": text, **({"media": {"media_ids": [media]}} if media else {}),
+        body = {"text": text, "made_with_ai": False, "paid_partnership": False, **({"media": {"media_ids": [media]}} if media else {}),
                 **({"reply": {"in_reply_to_tweet_id": reply_to}} if reply_to else {})}
         pid = str(_check(self.call("POST", "tweets", json=body)).json()["data"]["id"])
         return pid, f"https://x.com/{os.environ.get('REFLEX_X_HANDLE') or 'i'}/status/{pid}"
@@ -226,7 +226,7 @@ class LinkedIn:
                 "distribution": {"feedDistribution": "MAIN_FEED", "targetEntities": [], "thirdPartyDistributionChannels": []},
                 "lifecycleState": "PUBLISHED", "isReshareDisabledByAuthor": False}
         if media:
-            body["content"] = {"media": {"id": media, **({"altText": alt[:4000]} if alt and ":image:" in media else {})}}
+            body["content"] = {"media": {"id": media}}      # no altText: Postiz sends none either
         r = _check(self.call("POST", "posts", json=body))
         urn = r.headers.get("x-restli-id")
         if not urn:

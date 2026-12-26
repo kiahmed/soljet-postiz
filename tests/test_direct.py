@@ -74,7 +74,7 @@ def test_x_video_then_post(net, monkeypatch):
     assert [c[1].removeprefix(d.X_API) for c in net.calls] == [
         "media/upload/initialize", "media/upload/m1/append", "media/upload/m1/append", "media/upload/m1/finalize",
         "media/upload", "tweets"]
-    assert net.calls[-1][2]["json"] == {"text": "hi", "media": {"media_ids": ["m1"]}}
+    assert net.calls[-1][2]["json"] == {"text": "hi", "made_with_ai": False, "paid_partnership": False, "media": {"media_ids": ["m1"]}}
 
 
 def test_linkedin_video_then_post(net):
@@ -93,14 +93,11 @@ def test_linkedin_video_then_post(net):
     assert body["content"] == {"media": {"id": "urn:li:video:1"}}
 
 
-def test_linkedin_image_has_its_alt_text_and_goes_only_to_linkedin(net):
+def test_linkedin_media_goes_only_to_linkedin(net):
     net.answers = [R(data={"value": {"image": "urn:li:image:1", "uploadUrl": "https://evil.com/linkedin.com/"}})]
     with pytest.raises(RuntimeError):
         d.LinkedIn(K()).upload(b"p", "image/png")
     assert len(net.calls) == 1
-    net.answers = [R(201, headers={"x-restli-id": "u"})]
-    d.LinkedIn(K()).post("t", "urn:li:image:1", "a chart")
-    assert net.calls[-1][2]["json"]["content"]["media"]["altText"] == "a chart"
 
 
 def test_linkedin_text_is_escaped_like_postiz():
@@ -206,10 +203,11 @@ def test_waits_for_its_slot_then_posts_once(w):
     w.send()
     assert w.r()["status"] == "scheduled" and w.r()["via"] == "direct" and w.r()["due"] == "2026-12-23T18:00:00.000Z"
     assert not w.own.posts and not w.buf.created
+    text = w.r()["text"]
     w.now = DUE
     v.tick()
     v.tick()
-    assert len(w.own.posts) == 1 and w.r()["status"] == "published" and w.r()["url"] and w.r()["text"] == w.own.posts[0]
+    assert len(w.own.posts) == 1 and w.r()["status"] == "published" and w.r()["url"] and w.own.posts == [text]
     assert w.deleted == ["reflex/i1/clip.mp4"]
 
 
