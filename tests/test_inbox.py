@@ -196,7 +196,7 @@ def test_it_can_never_post(w):
     mods = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} \
         | {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
     assert {m for m in mods if m.split(".")[0] in ("bin", "src", "requests")} == {"src.lib.cloud_keys"}
-    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") in ("urlopen", "Request")]
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") in ("open", "urlopen", "Request")]
     doors = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("_send", "_get_mentions")]
     assert len(calls) == 4 and all(sum(d.lineno <= c.lineno <= d.end_lineno for d in doors) == 1 for c in calls)
     senders = [n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call)
@@ -217,10 +217,32 @@ def test_x_only_gets_a_read_of_our_mentions(monkeypatch):
         def __exit__(self, *a): return False
         def read(self, *a): return b"{}"
     monkeypatch.setattr(b, "Keys", K)
-    monkeypatch.setattr(b.urllib.request, "urlopen", lambda r, timeout: seen.append(r) or A())
+    monkeypatch.setattr(b._OPENER, "open", lambda r, timeout: seen.append(r) or A())
     b._get_mentions({"max_results": "5", "expansions": "author_id"})
     r = seen[0]
     assert r.get_method() == "GET" and r.data is None and r.full_url.startswith(b.X_MENTIONS + "?")
+
+
+def test_a_redirect_never_takes_the_key_along():
+    import http.server
+    import threading
+    hits = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(302)
+            self.send_header("Location", "/elsewhere")
+            self.end_headers()
+        def log_message(self, *a): pass
+    s = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(b.urllib.error.HTTPError):
+            b._OPENER.open(f"http://127.0.0.1:{s.server_port}/a", timeout=5)
+    finally:
+        s.shutdown()
+    assert hits == ["/a"]
 
 
 def test_route(w, monkeypatch):

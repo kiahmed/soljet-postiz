@@ -44,6 +44,15 @@ READS = {
 }
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect would take the key along to another address: it is an error instead."""
+    def redirect_request(self, *a, **kw):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -72,7 +81,7 @@ def _send(body: bytes) -> dict:
     req = urllib.request.Request(API, body, {"Authorization": f"Bearer {os.environ['BUFFER_KEY']}",
                                              "Content-Type": "application/json", "User-Agent": "python-client"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with _OPENER.open(req, timeout=30) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"Buffer answered HTTP {e.code}") from None
@@ -91,7 +100,7 @@ def _get_mentions(query: dict) -> dict:
     req = urllib.request.Request(X_MENTIONS + "?" + urllib.parse.urlencode(query, quote_via=urllib.parse.quote),
                                  headers={"Authorization": auth, "User-Agent": "python-client"}, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with _OPENER.open(req, timeout=30) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"X answered HTTP {e.code}") from None
