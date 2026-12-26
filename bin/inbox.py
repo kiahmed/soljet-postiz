@@ -1,0 +1,218 @@
+"""Comments on Reflex's posts, for the Inbox tab of GTM's board. It only reads.
+
+GTM publishes on Reflex's topic (product=reflex, event=inbox_fetch, request_id);
+this fetches what is new per channel and overwrites status/engagement.json in the
+private bucket: the last 90 days, merged by id. A channel that fails keeps its old
+items and says why. Nothing here can reply, like, post or delete: Buffer gets one
+of the READS below and nothing else (tests/test_inbox.py holds that).
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+FILE = "status/engagement.json"
+SCHEMA = "soljet.engagement/v1"
+WINDOW = timedelta(days=90)
+OVERLAP = timedelta(days=3)             # fetched again: late, edited and deleted comments
+MIN_GAP = timedelta(minutes=2)          # an earlier press gets the file as it is
+PAGE, PAGES = 50, 6
+REQUEST_ID = re.compile(r"[\w-]{8,64}")
+API = "https://api.buffer.com"
+# channel -> Buffer's service and the account it must be (None = the only one)
+BUFFER = {"tiktok": ("tiktok", "reflex_news_trades"), "instagram_reels": ("instagram", None),
+          "youtube_shorts": ("youtube", None)}
+LATER = ("x", "linkedin")               # need their own keys in the cloud first
+CHANNELS = (*BUFFER, *LATER)
+READS = {
+    "organizations": "query{account{organizations{id}}}",
+    "channels": "query($o:OrganizationId!){channels(input:{organizationId:$o}){id name service isDisconnected}}",
+    "comments": "query($i:EngagementInboxByChannelIdsInput!,$n:Int!,$after:String){engagementInboxByChannelIds("
+                "input:$i,first:$n,after:$after){pageInfo{hasNextPage endCursor} edges{node{id isOwnEngagement publicUrl "
+                "parentId publishedAt createdAt text author{name username} ... on Comment{postId isDeleted}}}}}",
+}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(t: datetime) -> str:
+    return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _time(s) -> datetime:
+    t = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        raise ValueError(f"no time zone in {str(s)[:40]!r}")
+    return t
+
+
+def _log(event: str, **kw) -> None:
+    print(json.dumps({"ts": _iso(_now()), "event": event, **kw}, default=str), flush=True)
+
+
+def _bucket():
+    from google.cloud import storage
+    return storage.Client().bucket(os.environ["GTM_VIDEO_BUCKET"])
+
+
+def _send(body: bytes) -> dict:
+    req = urllib.request.Request(API, body, {"Authorization": f"Bearer {os.environ['BUFFER_KEY']}",
+                                             "Content-Type": "application/json", "User-Agent": "python-client"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Buffer answered HTTP {e.code}") from None
+
+
+def _buffer(read: str, variables: dict | None = None) -> dict:
+    out = _send(json.dumps({"query": READS[read], "variables": variables or {}}).encode())
+    if out.get("errors"):
+        raise RuntimeError("Buffer: " + "; ".join(str(e.get("message")) for e in out["errors"])[:200])
+    return out["data"]
+
+
+def _accounts() -> dict[str, tuple[str, str]]:
+    """channel -> (organization id, Buffer channel id)."""
+    out = {}
+    for org in _buffer("organizations")["account"]["organizations"]:
+        connected = _buffer("channels", {"o": org["id"]})["channels"]
+        for ch, (service, account) in BUFFER.items():
+            hits = [c for c in connected if c["service"] == service and not c["isDisconnected"]
+                    and account in (None, c["name"])]
+            if len(hits) == 1:
+                out[ch] = org["id"], hits[0]["id"]
+    return out
+
+
+def buffer_comments(ch: str, account: tuple[str, str], since: datetime, ours: dict) -> tuple[list[dict], bool]:
+    """New comments on one channel, and whether some were left out."""
+    org, channel_id = account
+    out, after = [], None
+    for _ in range(PAGES):
+        got = _buffer("comments", {"n": PAGE, "after": after, "i": {
+            "organizationId": org, "channelIds": [channel_id], "engagementType": "comment",
+            "filters": {"publishedAt": {"from": _iso(since)}}}})["engagementInboxByChannelIds"]
+        for n in (e["node"] for e in got["edges"]):
+            out.append({
+                "channel": ch, "id": f"{ch}:{n['id']}", "kind": "reply" if n.get("parentId") else "comment",
+                "author_name": n["author"].get("name"), "author_handle": n["author"].get("username"),
+                "text": n.get("text") or "", "published_at": _iso(_time(n.get("publishedAt") or n["createdAt"])),
+                "url": n.get("publicUrl") or None,
+                "parent_id": f"{ch}:{n['parentId']}" if n.get("parentId") else None,
+                "our_post_id": n.get("postId"), "our_post_url": ours.get(n.get("postId")),
+                "is_own": bool(n.get("isOwnEngagement")), "is_deleted": n.get("isDeleted")})
+        if not got["pageInfo"]["hasNextPage"]:
+            return out, False
+        after = got["pageInfo"]["endCursor"]
+    return out, True
+
+
+def merge(old: list[dict], new: list[dict], now: datetime) -> list[dict]:
+    """By id, newest first, 90 days. first_seen_at stays; a changed text gets edited_at."""
+    items = {i["id"]: i for i in old}
+    for i in new:
+        was = items.get(i["id"])
+        items[i["id"]] = {**i, "first_seen_at": was["first_seen_at"] if was else _iso(now),
+                          "edited_at": (_iso(now) if was["text"] != i["text"] else was.get("edited_at")) if was else None}
+    keep = [i for i in items.values() if _time(i["published_at"]) > now - WINDOW]
+    return sorted(keep, key=lambda i: (i["published_at"], i["id"]), reverse=True)
+
+
+def our_posts() -> dict[str, str]:
+    """Buffer's post id -> the post's link, from the video receipts."""
+    blob = _bucket().get_blob("status/receipts.json")
+    items = json.loads(blob.download_as_bytes())["items"] if blob else {}
+    return {r["post_id"]: r["url"] for c in items.values() for r in c.values() if r.get("post_id") and r.get("url")}
+
+
+def fetch(request: dict) -> str:
+    """One press of Resync. "done" | "early" | "repeat"."""
+    bucket, now = _bucket(), _now()
+    blob = bucket.get_blob(FILE)
+    old = json.loads(blob.download_as_bytes()) if blob else {}
+    if old.get("request_id") == request["request_id"]:
+        return "repeat"                     # Pub/Sub delivered it twice
+    if old.get("at") and now - _time(old["at"]) < MIN_GAP:
+        _save(bucket, blob, {**old, "request_id": request["request_id"]})
+        return "early"
+    channels, items = dict(old.get("channels") or {}), list(old.get("items") or [])
+    accounts, broken, ours = {}, None, {}
+    try:
+        accounts = _accounts()
+    except Exception as e:  # noqa: BLE001 - shown per channel
+        broken = str(e)[:200]
+    try:
+        ours = our_posts()
+    except Exception as e:  # noqa: BLE001 - comments without a link to our post are still worth showing
+        _log("inbox_receipts_failed", error=f"{type(e).__name__}: {str(e)[:200]}")
+    for ch in request["channels"]:
+        was = channels.get(ch) or {}
+        try:
+            if ch in LATER:
+                raise RuntimeError("not set up yet")
+            if broken or ch not in accounts:
+                raise RuntimeError(broken or "not connected in Buffer")
+            last = _time(was["ok_at"]) - OVERLAP if was.get("ok_at") else now - WINDOW
+            since = max(request["since"] or last, now - WINDOW)
+            new, more = buffer_comments(ch, accounts[ch], since, ours)
+            items = merge(items, new, now)
+            channels[ch] = {"status": "ok", "fetched_at": _iso(now), "ok_at": _iso(now), "reason": None,
+                            "truncated": more, "dms": "not available"}
+        except Exception as e:  # noqa: BLE001 - one channel never hides the others
+            channels[ch] = {"status": "error", "fetched_at": was.get("fetched_at"), "ok_at": was.get("ok_at"),
+                            "reason": str(e)[:200] or type(e).__name__, "truncated": was.get("truncated", False),
+                            "dms": "not available"}
+            _log("inbox_channel_failed", channel=ch, error=f"{type(e).__name__}: {str(e)[:200]}")
+    _save(bucket, blob, {"schema": SCHEMA, "request_id": request["request_id"], "at": _iso(now),
+                         "window_days": WINDOW.days, "channels": channels, "items": merge(items, [], now)})
+    return "done"
+
+
+def _save(bucket, was, data: dict) -> None:
+    """Fails when another fetch wrote meanwhile; Pub/Sub then sends the message again."""
+    blob = bucket.blob(FILE)
+    blob.cache_control = "no-store"
+    blob.upload_from_string(json.dumps(data, indent=1, ensure_ascii=False), content_type="application/json",
+                            if_generation_match=was.generation if was else 0)
+
+
+def is_fetch(raw) -> bool:
+    msg = raw.get("message") if isinstance(raw, dict) else None
+    return isinstance(msg, dict) and (msg.get("attributes") or {}).get("event") == "inbox_fetch"
+
+
+def parse(raw: dict) -> dict:
+    msg = raw["message"]
+    body = json.loads(base64.b64decode(msg["data"]))
+    rid = body.get("request_id")
+    if body.get("schema") != "gtm.inbox_fetch/v1" or not REQUEST_ID.fullmatch(str(rid)) \
+            or rid != msg["attributes"].get("request_id"):
+        raise ValueError("unknown inbox message")
+    wanted = body.get("channels") or list(CHANNELS)
+    if not isinstance(wanted, list) or set(wanted) - set(CHANNELS):
+        raise ValueError("unknown channel")
+    return {"request_id": rid, "since": _time(body["since"]) if body.get("since") else None,
+            "channels": [c for c in CHANNELS if c in wanted]}
+
+
+def handle(raw: dict) -> bool:
+    """False = Pub/Sub should send it again."""
+    try:
+        request = parse(raw)
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        _log("inbox_message_refused", error=f"{type(e).__name__}: {str(e)[:200]}")
+        return True
+    try:
+        _log("inbox", request_id=request["request_id"], result=fetch(request))
+        return True
+    except Exception as e:  # noqa: BLE001
+        _log("inbox_failed", request_id=request["request_id"], error=f"{type(e).__name__}: {str(e)[:300]}")
+        return False

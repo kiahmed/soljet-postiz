@@ -52,7 +52,7 @@ from zoneinfo import ZoneInfo
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from bin import video_cloud  # noqa: E402
+from bin import inbox, video_cloud  # noqa: E402
 from bin._common import integration_ids_for, load_dotenv  # noqa: E402
 from src.lib.poster_dedupe import DedupeStore  # noqa: E402
 from src.lib.channel_dispatch import channel_label  # noqa: E402
@@ -763,6 +763,8 @@ def build_app(tier, dedupe, *, mode, dry_run):
     @app.post("/")
     def push():  # noqa: ANN202
         raw = request.get_json(force=True, silent=True) or {}
+        if inbox.is_fetch(raw):                 # GTM's board asks for new comments
+            return "", 204 if not video_cloud.enabled() or inbox.handle(raw) else 503
         if video_cloud.is_video(raw):           # GTM's videos share Reflex's topic
             if not video_cloud.enabled():
                 _log("video_ignored", reason="GTM_VIDEO_BUCKET unset")
