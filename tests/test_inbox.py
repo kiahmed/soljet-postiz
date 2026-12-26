@@ -168,3 +168,15 @@ def test_route(w, monkeypatch):
     monkeypatch.setattr(rp, "process_event", lambda *a, **k: pytest.fail("treated as a post"))
     c = rp.build_app(None, None, mode="now", dry_run=False).test_client()
     assert c.post("/", json=msg()).status_code == 204 and w.file["items"]
+
+
+def test_strangers_input_is_harmless_and_a_deleted_comment_loses_its_words(w):
+    w.comments["tt"] = [comment(1), comment(2, author=None, publicUrl="javascript:alert(1)"),
+                        comment(3, publicUrl="https://t/3")]
+    b.handle(msg())
+    assert [i["url"] for i in w.file["items"]] == ["https://t/3", None, None]
+    w.comments["tt"] = [comment(1, isDeleted=True)]
+    w.now += timedelta(hours=1)
+    b.handle(msg("req-00002"))
+    i = next(i for i in w.file["items"] if i["id"] == "tiktok:c1")
+    assert (i["is_deleted"], i["text"], i["author_handle"], i["edited_at"]) == (True, "", None, None)

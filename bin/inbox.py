@@ -101,14 +101,15 @@ def buffer_comments(ch: str, account: tuple[str, str], since: datetime, ours: di
             "organizationId": org, "channelIds": [channel_id], "engagementType": "comment",
             "filters": {"publishedAt": {"from": _iso(since)}}}})["engagementInboxByChannelIds"]
         for n in (e["node"] for e in got["edges"]):
+            gone, who = bool(n.get("isDeleted")), n.get("author") or {}     # deleted there: its words go here too
             out.append({
                 "channel": ch, "id": f"{ch}:{n['id']}", "kind": "reply" if n.get("parentId") else "comment",
-                "author_name": n["author"].get("name"), "author_handle": n["author"].get("username"),
-                "text": n.get("text") or "", "published_at": _iso(_time(n.get("publishedAt") or n["createdAt"])),
-                "url": n.get("publicUrl") or None,
+                "author_name": None if gone else who.get("name"),
+                "author_handle": None if gone else who.get("username"), "text": "" if gone else n.get("text") or "", "published_at": _iso(_time(n.get("publishedAt") or n["createdAt"])),
+                "url": n["publicUrl"] if str(n.get("publicUrl")).startswith("https://") else None,
                 "parent_id": f"{ch}:{n['parentId']}" if n.get("parentId") else None,
                 "our_post_id": n.get("postId"), "our_post_url": ours.get(n.get("postId")),
-                "is_own": bool(n.get("isOwnEngagement")), "is_deleted": n.get("isDeleted")})
+                "is_own": bool(n.get("isOwnEngagement")), "is_deleted": gone})
         if not got["pageInfo"]["hasNextPage"]:
             return out, False
         after = got["pageInfo"]["endCursor"]
@@ -121,7 +122,7 @@ def merge(old: list[dict], new: list[dict], now: datetime) -> list[dict]:
     for i in new:
         was = items.get(i["id"])
         items[i["id"]] = {**i, "first_seen_at": was["first_seen_at"] if was else _iso(now),
-                          "edited_at": (_iso(now) if was["text"] != i["text"] else was.get("edited_at")) if was else None}
+                          "edited_at": (_iso(now) if was["text"] != i["text"] and not i["is_deleted"] else was.get("edited_at")) if was else None}
     keep = [i for i in items.values() if _time(i["published_at"]) > now - WINDOW]
     return sorted(keep, key=lambda i: (i["published_at"], i["id"]), reverse=True)
 
