@@ -235,7 +235,7 @@ class Buffer:
             raise RuntimeError(f"{r['__typename']}: {r.get('message')}")
 
     def post(self, post_id: str) -> dict:
-        return self.gql("query($p:PostId!){post(input:{id:$p}){status externalLink sentAt error{message}}}",
+        return self.gql("query($p:PostId!){post(input:{id:$p}){status dueAt externalLink sentAt error{message}}}",
                         {"p": post_id})["post"]
 
 
@@ -566,6 +566,10 @@ def follow_up(backs: dict, receipts: dict, now: datetime) -> None:
                     r.update(status="failed", error=(p["error"] or {}).get("message"))
                     _write("receipts.json", receipts)
                     alert(f"{ch}: video failed to publish", f"{item_id}\n{r['error']}\nNot retried.")
+                elif p["status"] == "scheduled" and p.get("dueAt") and datetime.fromisoformat(p["dueAt"]) > now:
+                    r.update(at=p["dueAt"].replace("Z", "+00:00"), due=_iso(datetime.fromisoformat(p["dueAt"])))
+                    _write("receipts.json", receipts)       # moved by hand in Buffer: its slot is the new one
+                    _log("moved", item=item_id, channel=ch, due=r["due"])
                 elif now > due + timedelta(hours=2) and not r.get("late_alert"):
                     r["late_alert"] = True
                     _write("receipts.json", receipts)
@@ -589,7 +593,8 @@ def cancel_undone(backs: dict, items: list[dict], receipts: dict, now: datetime,
                     _drop(receipts, item_id, ch)
                     _log("cancelled", item=item_id, channel=ch, undone=item is None)
                 continue
-            if r["status"] != "scheduled" or now > datetime.fromisoformat(r["at"]):
+            # past its time too: it may have been moved by hand; Buffer is asked below before anything is deleted
+            if r["status"] != "scheduled" or r.get("imported") and now > datetime.fromisoformat(r["at"]):
                 continue
             if r.get("imported"):               # queued by the laptop before the switch to the cloud
                 if item and not problem(item, ch):      # GTM sent the video here: from now on as usual

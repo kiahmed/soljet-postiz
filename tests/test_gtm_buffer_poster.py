@@ -532,3 +532,30 @@ def test_a_later_cover_does_not_move_a_queued_post(e):
     e.feed({**item(e.out, 1), "cover_ms": 7000})
     e.sync()
     assert len(e.buf.created) == 1 and not e.buf.deleted
+
+
+def test_a_post_moved_by_hand_in_buffer_keeps_its_new_time_and_can_still_be_undone(e):
+    e.feed(item(e.out, 1))
+    e.sync()
+    old = datetime.fromisoformat(e.receipt()["at"])
+    new = g._iso(old + timedelta(days=3))
+    e.buf.state["dueAt"] = new
+    e.now = old + timedelta(minutes=5)
+    e.sync()
+    assert e.receipt()["due"] == new and e.receipt()["status"] == "scheduled" and len(e.buf.created) == 1 and not e.mails
+    e.feed()
+    e.sync()
+    assert e.buf.deleted == ["p1"] and not e.receipt()
+
+
+def test_undone_after_its_time_is_deleted_only_while_buffer_still_holds_it(e):
+    e.feed(item(e.out, 1))
+    e.sync()
+    e.now = datetime.fromisoformat(e.receipt()["at"]) + timedelta(minutes=5)
+    e.feed()
+    e.buf.state["status"] = "sending"
+    e.sync()
+    assert not e.buf.deleted and e.receipt()
+    e.buf.state["status"] = "scheduled"
+    e.sync()
+    assert e.buf.deleted == ["p1"]
