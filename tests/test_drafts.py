@@ -151,7 +151,10 @@ def test_a_draft_names_the_version_it_was_written_from(w):
     d.handle(msg(one(1, rev="a"), one(2, rev="a")))
     first, seen = w.items, []
     w.now += timedelta(minutes=5)
-    w.on_ask = lambda: seen.append(w.items)
+    def ask():
+        seen.append(w.items)
+        w.answer = {"line": "Other news today", "tags": ["#Fed", "#Economy"]}
+    w.on_ask = ask
     d.handle(msg(one(2, rev="b"), one(1, rev="b", headline="Other news."), at=2))
     assert seen[0]["reflex:signal:m1"] == first["reflex:signal:m1"]         # not its turn yet: the old text, the old rev
     now = w.items
