@@ -160,3 +160,39 @@ def test_a_draft_names_the_version_it_was_written_from(w):
     now = w.items
     assert {i: x["rev"] for i, x in now.items()} == {"reflex:signal:m1": "b", "reflex:signal:m2": "b"}
     assert now["reflex:signal:m2"]["at"] == first["reflex:signal:m2"]["at"] and now["reflex:signal:m1"]["at"] != first["reflex:signal:m1"]["at"]
+
+
+def test_a_list_during_a_model_call_never_waits(w):
+    """In real threads: the second message is answered while the first still waits for the model."""
+    import threading
+    asking, go = threading.Event(), threading.Event()
+
+    def slow():
+        asking.set()
+        assert go.wait(10)
+    w.on_ask = slow
+    first = threading.Thread(target=d.handle, args=(msg(one(1), at=1),))
+    first.start()
+    assert asking.wait(10)
+    second = threading.Thread(target=d.handle, args=(msg(one(2, headline="Other news."), at=2),))
+    second.start()
+    second.join(5)
+    free = not second.is_alive()
+    go.set()
+    first.join(10)
+    second.join(10)
+    assert free and not first.is_alive() and set(w.items) == {"reflex:signal:m2"}
+
+
+def test_a_list_saved_just_before_a_busy_answer_is_not_lost(w, monkeypatch):
+    """It arrives after the running write's last look and before it lets go."""
+    real, late = d._write, [msg(one(2), at=2)]
+
+    def write(end):
+        out = real(end)
+        if late:
+            assert d.handle(late.pop())
+        return out
+    monkeypatch.setattr(d, "_write", write)
+    d.handle(msg(one(1), at=1))
+    assert set(w.items) == {"reflex:signal:m2"}

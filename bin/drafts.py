@@ -102,36 +102,50 @@ def _news(head: str, cfg, end: float) -> dict | None:
 
 
 def write(budget_s: float) -> str:
-    """Bring status/drafts.json up to the last list. Each finished draft shows at once."""
+    """Bring status/drafts.json up to the last list. Never waits for a write that is running:
+    the list is saved, and that one looks once more after it lets go. So captions hold one
+    thread, and signals and approvals always find a free one."""
     end = time.monotonic() + budget_s
-    with _HERE:
-        while True:
-            request, gen = _get(REQUEST)
-            if not gen:
-                return "nothing asked"
-            cfg, now = g.settings(), g._now()
-            old = _get(DRAFTS)[0].get("items") or {}
-            new: dict = {}
-            waiting = [i["item_id"] for i in request["items"]]
+    while True:
+        if not _HERE.acquire(blocking=False):
+            return "busy"
+        try:
+            gen, done = _write(end)
+        finally:
+            _HERE.release()
+        if _get(REQUEST)[1] == gen:
+            return done
 
-            def save() -> bool:                 # False: a newer list came in, start again with that
-                if _get(REQUEST)[1] != gen:
-                    return False
-                _put(DRAFTS, {"schema": "soljet.gtm_drafts/v1", "request_at": request["at"],
-                              "items": {i: x for i in waiting if (x := new.get(i) or old.get(i))}})
-                return True
-            current = True
-            for item in request["items"]:
-                made = draft(item, _news(headline(item), cfg, end), cfg, now)
-                was = old.get(item["item_id"]) or {}
-                same = {k: x for k, x in was.items() if k not in ("at", "rev")} == made
-                # rev: the item this text was written from; the board hides a draft with an older one
-                new[item["item_id"]] = {"at": was["at"] if same else now.isoformat(timespec="seconds"),
-                                        "rev": item.get("rev"), **made}
-                if new[item["item_id"]] != was and not (current := save()):
-                    break
-            if current and save():
-                return f"{len(new)} drafts"
+
+def _write(end: float) -> tuple[int, str]:
+    """(generation of the list that was answered, what was done). Each finished draft shows at once."""
+    while True:
+        request, gen = _get(REQUEST)
+        if not gen:
+            return 0, "nothing asked"
+        cfg, now = g.settings(), g._now()
+        old = _get(DRAFTS)[0].get("items") or {}
+        new: dict = {}
+        waiting = [i["item_id"] for i in request["items"]]
+
+        def save() -> bool:                 # False: a newer list came in, start again with that
+            if _get(REQUEST)[1] != gen:
+                return False
+            _put(DRAFTS, {"schema": "soljet.gtm_drafts/v1", "request_at": request["at"],
+                          "items": {i: x for i in waiting if (x := new.get(i) or old.get(i))}})
+            return True
+        current = True
+        for item in request["items"]:
+            made = draft(item, _news(headline(item), cfg, end), cfg, now)
+            was = old.get(item["item_id"]) or {}
+            same = {k: x for k, x in was.items() if k not in ("at", "rev")} == made
+            # rev: the item this text was written from; the board hides a draft with an older one
+            new[item["item_id"]] = {"at": was["at"] if same else now.isoformat(timespec="seconds"),
+                                    "rev": item.get("rev"), **made}
+            if new[item["item_id"]] != was and not (current := save()):
+                break
+        if current and save():
+            return gen, f"{len(new)} drafts"
 
 
 def handle(raw: dict) -> bool:
