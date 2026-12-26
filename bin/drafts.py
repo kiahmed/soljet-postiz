@@ -53,10 +53,10 @@ def parse(raw: dict) -> dict:
         raise ValueError("no time zone in at")
     for i in items:
         if not v.ITEM_ID.fullmatch(i["item_id"]) or not isinstance(i["channels"], dict) \
-                or not isinstance(i.get("facts") or {}, dict):
+                or not isinstance(i.get("facts") or {}, dict) or len(str(i.get("rev") or "")) > 100:
             raise ValueError("bad item")
     return {"at": at.astimezone(timezone.utc).isoformat(timespec="microseconds"),
-            "items": [{k: i.get(k) for k in ("item_id", "day", "facts", "channels")} for i in items]}
+            "items": [{k: i.get(k) for k in ("item_id", "rev", "day", "facts", "channels")} for i in items]}
 
 
 def headline(item: dict) -> str:
@@ -124,9 +124,11 @@ def write(budget_s: float) -> str:
             for item in request["items"]:
                 made = draft(item, _news(headline(item), cfg, end), cfg, now)
                 was = old.get(item["item_id"]) or {}
-                same = {k: x for k, x in was.items() if k != "at"} == made
-                new[item["item_id"]] = was if same else {"at": now.isoformat(timespec="seconds"), **made}
-                if not same and not (current := save()):
+                same = {k: x for k, x in was.items() if k not in ("at", "rev")} == made
+                # rev: the item this text was written from; the board hides a draft with an older one
+                new[item["item_id"]] = {"at": was["at"] if same else now.isoformat(timespec="seconds"),
+                                        "rev": item.get("rev"), **made}
+                if new[item["item_id"]] != was and not (current := save()):
                     break
             if current and save():
                 return f"{len(new)} drafts"

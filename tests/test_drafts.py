@@ -145,3 +145,15 @@ def test_route_never_posts(w, monkeypatch):
     monkeypatch.setattr(g, "backends", lambda: pytest.fail("posted"))
     c = rp.build_app(None, None, mode="now", dry_run=False).test_client()
     assert c.post("/", json=msg(one())).status_code == 204 and w.items
+
+
+def test_a_draft_names_the_version_it_was_written_from(w):
+    d.handle(msg(one(1, rev="a"), one(2, rev="a")))
+    first, seen = w.items, []
+    w.now += timedelta(minutes=5)
+    w.on_ask = lambda: seen.append(w.items)
+    d.handle(msg(one(2, rev="b"), one(1, rev="b", headline="Other news."), at=2))
+    assert seen[0]["reflex:signal:m1"] == first["reflex:signal:m1"]         # not its turn yet: the old text, the old rev
+    now = w.items
+    assert {i: x["rev"] for i, x in now.items()} == {"reflex:signal:m1": "b", "reflex:signal:m2": "b"}
+    assert now["reflex:signal:m2"]["at"] == first["reflex:signal:m2"]["at"] and now["reflex:signal:m1"]["at"] != first["reflex:signal:m1"]["at"]
