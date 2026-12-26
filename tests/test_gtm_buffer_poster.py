@@ -515,3 +515,20 @@ def test_a_channel_the_owner_left_out_is_no_alarm_and_can_be_added_later(e):
     e.feed(full)                                # undone and approved again, now with X
     e.sync()
     assert [c["channelId"] for c in e.buf.created] == ["tiktok", "x"] and not e.buf.deleted
+
+
+@pytest.mark.parametrize("sent, used", [(7000, 7000), (0, 0), (None, 1500), (-1, 1500), (True, 1500), ("7000", 1500), (10**9, 1500)])
+def test_every_buffer_post_gets_a_cover_that_is_not_the_empty_first_frame(e, sent, used):
+    e.cfg = g.Settings({**RAW, "GTM_VIDEO_CHANNELS": "tiktok,x"})
+    e.feed({**item(e.out, 1), "cover_ms": sent})
+    e.sync()
+    tt, x = e.buf.created
+    assert tt["assets"] == [{"video": {"id": "asset", "metadata": {"thumbnailOffset": used}}}] and "assets" not in x
+
+
+def test_a_later_cover_does_not_move_a_queued_post(e):
+    e.feed(item(e.out, 1))
+    e.sync()
+    e.feed({**item(e.out, 1), "cover_ms": 7000})
+    e.sync()
+    assert len(e.buf.created) == 1 and not e.buf.deleted

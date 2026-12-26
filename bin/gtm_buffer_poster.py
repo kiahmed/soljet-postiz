@@ -48,6 +48,8 @@ STATE_DIR = REPO_ROOT / "data" / "gtm_buffer"
 API = "https://api.buffer.com"
 UPLOADS = "https://uploads.buffer.com/uploads"
 MAX_CLIP = 100 * 1024 * 1024          # Buffer's limit for a one-request upload
+COVERS = ("tiktok", "instagram_reels")          # where Buffer can choose the cover
+COVER_MS, MAX_COVER_MS = 1500, 60_000
 MIN_LEAD = timedelta(minutes=10)      # never aim at a slot closer than this
 LIVE_LEAD = timedelta(minutes=2)      # same, for a live video
 MAX_QUEUED = 10                       # Buffer free plan, per channel
@@ -408,6 +410,13 @@ def fingerprint(item: dict, ch: str) -> str:
                                      sort_keys=True).encode()).hexdigest()[:16]
 
 
+def cover_ms(item: dict) -> int:
+    """The moment of the video that becomes its cover: GTM's `cover_ms` (a signal's headline, else the
+    title), or a moment when the title is up. Without one Buffer takes the first frame, which is empty."""
+    ms = item.get("cover_ms")
+    return ms if type(ms) is int and 0 <= ms <= MAX_COVER_MS else COVER_MS
+
+
 def post_input(item: dict, ch: str, channel_id: str, asset) -> dict:
     c, ai = item["channels"][ch], item["ai_generated"]
     if CHANNELS[ch]["via"] == "postiz":
@@ -691,6 +700,8 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
             inp = post_input(ready, ch, target["id"], asset)
             text = _text(ready, ch)
             inp.update(mode="customScheduled", dueAt=due)
+            if ch in COVERS:                    # not part of the fingerprint: a queued post keeps its place
+                inp["assets"][0]["video"]["metadata"] = {"thumbnailOffset": cover_ms(ready)}
             r = {"via": via, "clip": item["media"]["clip"], "status": "creating", "post_id": None, "url": None,
                  "at": due.replace(".000Z", "+00:00"), "due": due, "fingerprint": mark, "text": text}
             receipts["items"].setdefault(item["item_id"], {})[ch] = r
