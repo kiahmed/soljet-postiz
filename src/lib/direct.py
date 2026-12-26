@@ -21,16 +21,13 @@ from urllib.parse import quote
 
 import requests
 
-from src.lib.cloud_keys import X_KEYS, X_USER, Keys, MissingKey, oauth1
+from src.lib.cloud_keys import LI_KEY, LI_ORG, LI_VERSION, X_KEYS, X_USER, Keys, MissingKey, oauth1
 
 X_API = "https://api.x.com/2/"
 LI_API = "https://api.linkedin.com/rest/"
-LI_VERSION = "202611"                       # LinkedIn keeps a version for about a year
-LI_ORG = "146668203"                        # the Reflex page
 # exactly what Postiz asks for: a login with others would end the login of the other six pages
 LI_SCOPES = {"openid", "profile", "w_member_social", "r_basicprofile", "rw_organization_admin",
              "w_organization_social", "r_organization_social"}
-LI_KEY = "reflex-linkedin-access-token"
 CHUNK = 1024 * 1024
 EXPIRING_DAYS = 10
 

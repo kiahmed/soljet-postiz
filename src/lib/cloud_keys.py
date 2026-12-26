@@ -12,6 +12,9 @@ import time
 from urllib.parse import quote
 
 X_USER = "2105475794445164544"              # Reflex's X account, whatever its handle is
+LI_KEY = "reflex-linkedin-access-token"
+LI_ORG = "146668203"                        # the Reflex page
+LI_VERSION = "202611"                       # LinkedIn keeps a version for about a year
 X_KEYS = ("reflex-x-api-key", "reflex-x-api-secret", "reflex-x-access-token", "reflex-x-access-secret")
 
 

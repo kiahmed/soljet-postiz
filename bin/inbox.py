@@ -4,8 +4,9 @@ GTM publishes on Reflex's topic (product=reflex, event=inbox_fetch, request_id);
 this fetches what is new per channel and overwrites status/engagement.json in the
 private bucket: the last 90 days, merged by id. A channel that fails keeps its old
 items and says why. Nothing here can reply, like, post or delete: Buffer gets one of
-the READS below, X gets a GET of our mentions, and nothing else (tests/test_inbox.py
-holds that). LinkedIn refuses to list comments with our access (403, 2026-12-25).
+the READS below, X gets a GET of our mentions, LinkedIn a GET of our page's activity,
+and nothing else (tests/test_inbox.py holds that). LinkedIn refuses to list comments with
+our access (403, 2026-12-25), so its channel only says how many there were and where.
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-from src.lib.cloud_keys import X_KEYS, X_USER, Keys, oauth1
+from src.lib.cloud_keys import LI_KEY, LI_ORG, LI_VERSION, X_KEYS, X_USER, Keys, oauth1
 
 FILE = "status/engagement.json"
 SCHEMA = "soljet.engagement/v1"
@@ -35,6 +36,10 @@ BUFFER = {"tiktok": ("tiktok", "reflex_news_trades"), "instagram_reels": ("insta
 CHANNELS = (*BUFFER, "x", "linkedin")
 X_MENTIONS = f"https://api.x.com/2/users/{X_USER}/mentions"     # replies to us, and posts naming us; paid per item
 X_PAGE, X_PAGES = 100, 3
+LI_ACTIVITY = "https://api.linkedin.com/rest/organizationalEntityNotifications"    # kept 60 days there
+LI_ACTIONS = {"COMMENT": "comment", "SHARE": "share", "SHARE_MENTION": "mention"}   # likes need no answer
+LI_WINDOW, LI_MAX = timedelta(days=30), 100
+LI_PAGE = f"https://www.linkedin.com/company/{LI_ORG}/admin/notifications/all/"     # for the page's admins
 READS = {
     "organizations": "query{account{organizations{id}}}",
     "channels": "query($o:OrganizationId!){channels(input:{organizationId:$o}){id name service isDisconnected}}",
@@ -104,6 +109,35 @@ def _get_mentions(query: dict) -> dict:
             return json.load(r)
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"X answered HTTP {e.code}") from None
+
+
+def _get_activity(query: str) -> dict:
+    req = urllib.request.Request(f"{LI_ACTIVITY}?{query}", method="GET", headers={
+        "Authorization": f"Bearer {Keys().value(LI_KEY)}", "LinkedIn-Version": LI_VERSION,
+        "X-Restli-Protocol-Version": "2.0.0", "User-Agent": "python-client"})
+    try:
+        with _OPENER.open(req, timeout=30) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"LinkedIn answered HTTP {e.code}") from None
+
+
+def linkedin_activity(now: datetime) -> dict:
+    """Comments, shares and mentions on our page in the last 30 days: what, when, on which post. No text, no names."""
+    start, end = (int(t.timestamp() * 1000) for t in (now - LI_WINDOW, now))
+    got = _get_activity(f"q=criteria&actions=List({','.join(LI_ACTIONS)})&organizationalEntity=urn%3Ali%3Aorganization%3A{LI_ORG}"
+                        f"&timeRange=(start:{start},end:{end})&count={LI_MAX}")["elements"]
+    events = []
+    for e in got:
+        post = str(e.get("sourcePost") or "")
+        events.append({"type": LI_ACTIONS[e["action"]], "at": _iso(datetime.fromtimestamp(e["lastModifiedAt"] / 1000, timezone.utc)),
+                       "post_url": f"https://www.linkedin.com/feed/update/{post}/"
+                       if re.fullmatch(r"urn:li:(activity|share|ugcPost):\d+", post) else None})
+    events.sort(key=lambda e: e["at"], reverse=True)
+    types = [e["type"] for e in events]
+    return {"count": len(events), "latest_at": events[0]["at"] if events else None, "url": LI_PAGE,
+            "by_type": {t: types.count(t) for t in dict.fromkeys(types)}, "events": events,
+            "window_days": LI_WINDOW.days, "truncated": len(events) >= LI_MAX}
 
 
 def x_comments(since: datetime, ours: dict) -> tuple[list[dict], bool]:
@@ -212,9 +246,13 @@ def fetch(request: dict) -> str:
     except Exception as e:  # noqa: BLE001 - comments without a link to our post are still worth showing
         _log("inbox_receipts_failed", error=f"{type(e).__name__}: {str(e)[:200]}")
     for ch in request["channels"]:
-        was = channels.get(ch) or {}
+        was, activity = channels.get(ch) or {}, None
         try:
             if ch == "linkedin":
+                try:
+                    activity = linkedin_activity(now)
+                except Exception as e:  # noqa: BLE001 - left out: "couldn't check" is not "nothing new"
+                    _log("inbox_activity_failed", error=f"{type(e).__name__}: {str(e)[:200]}")
                 raise RuntimeError("LinkedIn doesn't let our app read comments")
             if ch in BUFFER and (broken or ch not in accounts):
                 raise RuntimeError(broken or "not connected in Buffer")
@@ -227,7 +265,7 @@ def fetch(request: dict) -> str:
         except Exception as e:  # noqa: BLE001 - one channel never hides the others
             channels[ch] = {"status": "error", "fetched_at": was.get("fetched_at"), "ok_at": was.get("ok_at"),
                             "reason": str(e)[:200] or type(e).__name__, "truncated": was.get("truncated", False),
-                            "dms": "not available"}
+                            "dms": "not available", **({"activity": activity} if activity else {})}
             _log("inbox_channel_failed", channel=ch, error=f"{type(e).__name__}: {str(e)[:200]}")
     _save(bucket, blob, {"schema": SCHEMA, "request_id": request["request_id"], "at": _iso(now),
                          "window_days": WINDOW.days, "channels": channels, "items": merge(items, [], now)})

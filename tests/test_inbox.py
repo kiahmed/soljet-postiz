@@ -36,6 +36,8 @@ class World:
         mp.setattr(b, "_send", self.send)
         self.tweets, self.xq = [], []
         mp.setattr(b, "_get_mentions", self.mentions)
+        self.li, self.lq = [], []
+        mp.setattr(b, "_get_activity", self.activity)
 
     def send(self, body):
         q = json.loads(body)
@@ -54,6 +56,12 @@ class World:
         end = start + len(part)
         return {"data": {"engagementInboxByChannelIds": {"edges": [{"node": c} for c in part], "pageInfo": {
             "hasNextPage": end < len(self.comments[ch]), "endCursor": str(end)}}}}
+
+    def activity(self, q):
+        self.lq.append(q)
+        if "li" in self.down:
+            raise RuntimeError("LinkedIn answered HTTP 500")
+        return {"elements": self.li}
 
     def mentions(self, q):
         self.xq.append(dict(q))
@@ -197,11 +205,11 @@ def test_it_can_never_post(w):
         | {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
     assert {m for m in mods if m.split(".")[0] in ("bin", "src", "requests")} == {"src.lib.cloud_keys"}
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") in ("open", "urlopen", "Request")]
-    doors = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("_send", "_get_mentions")]
-    assert len(calls) == 4 and all(sum(d.lineno <= c.lineno <= d.end_lineno for d in doors) == 1 for c in calls)
+    doors = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("_send", "_get_mentions", "_get_activity")]
+    assert len(calls) == 6 and all(sum(d.lineno <= c.lineno <= d.end_lineno for d in doors) == 1 for c in calls)
     senders = [n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call)
-               and getattr(n.func, "id", "") in ("_send", "_get_mentions")]
-    assert sorted(senders) == ["_get_mentions", "_send"]
+               and getattr(n.func, "id", "") in ("_send", "_get_mentions", "_get_activity")]
+    assert sorted(senders) == ["_get_activity", "_get_mentions", "_send"]
     keys = Path(cloud_keys.__file__).read_text(encoding="utf-8")
     assert "api.x.com" not in keys and "linkedin.com" not in keys and "request(" not in keys and ".post(" not in keys
 
@@ -263,3 +271,42 @@ def test_strangers_input_is_harmless_and_a_deleted_comment_loses_its_words(w):
     b.handle(msg("req-00002"))
     i = next(i for i in w.file["items"] if i["id"] == "tiktok:c1")
     assert (i["is_deleted"], i["text"], i["author_handle"], i["edited_at"]) == (True, "", None, None)
+
+
+def test_linkedin_says_what_happened_and_where(w):
+    ms = int(NOW.timestamp() * 1000)
+    w.li = [{"action": "SHARE", "lastModifiedAt": ms - 7_200_000, "sourcePost": "urn:li:activity:5"},
+            {"action": "COMMENT", "lastModifiedAt": ms - 3_600_000, "sourcePost": "urn:li:activity:6", "notificationId": 1},
+            {"action": "COMMENT", "lastModifiedAt": ms - 9_000_000, "sourcePost": "javascript:x"}]
+    b.handle(msg())
+    li = w.file["channels"]["linkedin"]
+    assert li["status"] == "error" and "read comments" in li["reason"]
+    a = li["activity"]
+    assert (a["count"], a["latest_at"], a["by_type"], a["truncated"]) == (3, "2026-12-26T14:00:00Z", {"comment": 2, "share": 1}, False)
+    assert [e["post_url"] for e in a["events"]] == ["https://www.linkedin.com/feed/update/urn:li:activity:6/",
+                                                    "https://www.linkedin.com/feed/update/urn:li:activity:5/", None]
+    assert "List(COMMENT,SHARE,SHARE_MENTION)" in w.lq[0] and "organization%3A146668203&" in w.lq[0]
+
+
+def test_linkedin_nothing_new_is_not_could_not_check(w):
+    b.handle(msg())
+    a = w.file["channels"]["linkedin"]["activity"]
+    assert a["count"] == 0 and a["latest_at"] is None
+    w.now += timedelta(minutes=10)
+    w.down.add("li")
+    b.handle(msg("req-00002"))
+    assert "activity" not in w.file["channels"]["linkedin"] and w.file["channels"]["x"]["status"] == "ok"
+
+
+def test_linkedin_only_gets_a_read_of_our_activity(monkeypatch):
+    seen = []
+
+    class A:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def read(self, *a): return b'{"elements": []}'
+    monkeypatch.setattr(b, "Keys", lambda: type("K", (), {"value": lambda self, n: "k"})())
+    monkeypatch.setattr(b._OPENER, "open", lambda req, timeout: seen.append(req) or A())
+    b.linkedin_activity(NOW)
+    assert seen[0].get_method() == "GET" and seen[0].data is None
+    assert seen[0].full_url.startswith("https://api.linkedin.com/rest/organizationalEntityNotifications?q=criteria&")
