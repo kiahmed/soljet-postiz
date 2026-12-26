@@ -17,16 +17,14 @@
 # Reflex's (NOT created here — Reflex owns and publishes to it):
 #   Pub/Sub topic   facades.reflex-signal-posts   (project marketresearch-agents)
 #
-# Shared with Simmer/Matrix (created once, idempotent):
-#   Service account   facades-poster-sa@<project>   — the RUNTIME identity for
-#                      reflex-poster and the Pub/Sub push auth. Roles:
-#                        roles/pubsub.subscriber   (on our subscription)
-#                        roles/run.invoker         (on reflex-poster)
-#                        roles/secretmanager.secretAccessor
-#                                                  (postiz-api-key,
-#                                                   poster-dedupe-db-url-<product>)
+# Shared with Simmer/Matrix:
+#   Service account   facades-poster-sa@<project>   — the identity Pub/Sub push and
+#                      Scheduler call reflex-poster with (run.invoker on it, nothing else)
 #
 # Reflex's own:
+#   Service account   reflex-poster-sa   what reflex-poster runs as: reads its secrets
+#                      (one by one) and the video bucket. No other service uses it, so
+#                      no other service can read Reflex's X and LinkedIn keys.
 #   Secret      poster-dedupe-db-url-<product>   the LEAST-PRIVILEGE poster_dedupe_rw DSN
 #                               (ops/dedupe/schema.sql) — the poster dedupe store
 #                               for every *-poster. Created by hand, never the
@@ -36,7 +34,7 @@
 #               OIDC as facades-poster-sa, filter attributes.product="reflex"
 #
 # CONFIG: GCP_PROJECT / GCP_REGION / GCP_SA_EMAIL / REFLEX_POSTS_TOPIC /
-# REFLEX_PUBSUB_SUBSCRIPTION / FACADES_RUNTIME_SA_ID / POSTIZ_API_KEY_SECRET
+# REFLEX_PUBSUB_SUBSCRIPTION / POSTIZ_API_KEY_SECRET
 # resolve as explicit env var > repo-root .env > gcloud config / default.
 #
 # PROVISIONING IDENTITY: whoever gcloud is logged in as (market-agent-sa, the
@@ -66,9 +64,9 @@ TOPIC="${TOPIC:-facades.reflex-signal-posts}"
 
 [ -n "$PROJECT" ] || { echo "!! no project — set GCP_PROJECT in .env (or the env, or 'gcloud config set project')" >&2; exit 1; }
 
-RUNTIME_SA_ID="${FACADES_RUNTIME_SA_ID:-$(envget FACADES_RUNTIME_SA_ID)}"
-RUNTIME_SA_ID="${RUNTIME_SA_ID:-facades-poster-sa}"
+RUNTIME_SA_ID="reflex-poster-sa"            # Reflex's own: only it may read Reflex's X and LinkedIn keys
 RUNTIME_SA="${RUNTIME_SA_ID}@${PROJECT}.iam.gserviceaccount.com"
+INVOKER_SA="facades-poster-sa@${PROJECT}.iam.gserviceaccount.com"    # Pub/Sub push and Scheduler call us as this
 DEPLOYER_SA="${GCP_SA_EMAIL:-$(envget GCP_SA_EMAIL)}"
 DEPLOYER_SA="${DEPLOYER_SA:-market-agent-sa@${PROJECT}.iam.gserviceaccount.com}"
 
@@ -87,7 +85,7 @@ run(){ if [ "${DRY:-}" = 1 ]; then printf '  + %s\n' "$*"; else "$@"; fi; }
 gc(){ run gcloud "$@" --project="$PROJECT"; }
 
 echo "product=$PRODUCT  project=$PROJECT  region=$REGION"
-echo "deployer=$DEPLOYER_SA  runtime=$RUNTIME_SA  topic=$TOPIC  sub=$SUB"
+echo "deployer=$DEPLOYER_SA  runtime=$RUNTIME_SA  caller=$INVOKER_SA  topic=$TOPIC  sub=$SUB"
 
 if [ "${3:-}" = "--activate" ] || [ "${ACTIVATE:-}" = 1 ]; then
   run gcloud auth activate-service-account "$DEPLOYER_SA" \
@@ -106,7 +104,7 @@ require_topic(){
 ensure_sa(){
   echo "== Service account: $RUNTIME_SA =="
   gc iam service-accounts create "$RUNTIME_SA_ID" \
-    --display-name="Facades posting - Pub/Sub subscriber + poster runtime" \
+    --display-name="Reflex poster runtime" \
     2>/dev/null || echo "   (exists)"
   gc iam service-accounts add-iam-policy-binding "$RUNTIME_SA" \
     --member="serviceAccount:${DEPLOYER_SA}" --role="roles/iam.serviceAccountUser"
@@ -116,6 +114,8 @@ ensure_sa(){
       --role="roles/secretmanager.secretAccessor" 2>/dev/null \
       || echo "   ! secret '$s' not found yet — create it, then re-run --sa-only"
   done
+  gc storage buckets add-iam-policy-binding "gs://$VIDEO_BUCKET" \
+    --member="serviceAccount:${RUNTIME_SA}" --role="roles/storage.objectUser"
 }
 
 require_tier_ready(){
@@ -167,7 +167,7 @@ deploy_poster(){
     --set-secrets="POSTIZ_API_KEY=${SECRET_POSTIZ}:latest,REFLEX_POSTER_DEDUPE_DB_URL=${SECRET_DEDUPE_DB}:latest,OPENROUTER_API_KEY=${SECRET_OPENROUTER}:latest,BUFFER_KEY=${SECRET_BUFFER}:latest"
   # Pub/Sub push (auth as RUNTIME_SA) invokes the poster:
   gc run services add-iam-policy-binding "$POSTER_SVC" --region="$REGION" \
-    --member="serviceAccount:${RUNTIME_SA}" --role="roles/run.invoker"
+    --member="serviceAccount:${INVOKER_SA}" --role="roles/run.invoker"
 }
 
 # Dead-letter backstop — same reasoning as ops/simmer/deploy.sh::ensure_dlq:
@@ -201,13 +201,13 @@ deploy_pubsub(){
     --topic="$TOPIC" \
     --message-filter="attributes.product=\"${PRODUCT}\"" \
     --push-endpoint="${push_url}/" \
-    --push-auth-service-account="$RUNTIME_SA" \
+    --push-auth-service-account="$INVOKER_SA" \
     --ack-deadline=600 --min-retry-delay=10s --max-retry-delay=300s 2>/dev/null \
   || gc pubsub subscriptions update "$SUB" --ack-deadline=600 \
     --push-endpoint="${push_url}/" \
-    --push-auth-service-account="$RUNTIME_SA"
+    --push-auth-service-account="$INVOKER_SA"
   gc pubsub subscriptions add-iam-policy-binding "$SUB" \
-    --member="serviceAccount:${RUNTIME_SA}" --role="roles/pubsub.subscriber"
+    --member="serviceAccount:${INVOKER_SA}" --role="roles/pubsub.subscriber"
   ensure_dlq
   gc pubsub subscriptions update "$SUB" \
     --dead-letter-topic="${SUB}-dlq" --max-delivery-attempts=5
@@ -231,15 +231,16 @@ deploy_recap_job(){
   gc scheduler jobs "$verb" http "$RECAP_JOB" --location="$REGION" \
     --schedule="$sched" --time-zone="America/New_York" \
     --uri="${url}/recap" --http-method=POST \
-    --oidc-service-account-email="$RUNTIME_SA" --oidc-token-audience="$url" \
+    --oidc-service-account-email="$INVOKER_SA" --oidc-token-audience="$url" \
     --attempt-deadline=120s --max-retry-attempts=0
 }
 
 # GTM's approved videos: a private bucket (clips are deleted once posted; 30 days
-# at the latest), and a pass at every :00 and :30: it posts what is due on the
-# direct channels (REFLEX_DIRECT_CHANNELS), then links, failures and leftovers.
+# at the latest), and an hourly pass for links, failures and leftovers. With a
+# direct channel on (REFLEX_DIRECT_CHANNELS) it runs at :00 and :30, to post what is due.
 deploy_videos(){
-  local b="gs://$VIDEO_BUCKET" url verb=create life
+  local b="gs://$VIDEO_BUCKET" url verb=create life every="20 * * * *"
+  grep -qE '^REFLEX_DIRECT_CHANNELS="[a-z]' products/facades/reflex_tier.config && every="0,30 * * * *"
   echo "== GTM videos: $b + $VIDEO_JOB =="
   gcloud storage buckets describe "$b" --project="$PROJECT" >/dev/null 2>&1 \
     || gc storage buckets create "$b" --location="$REGION" --uniform-bucket-level-access --public-access-prevention
@@ -252,9 +253,9 @@ deploy_videos(){
   url="$(gcloud run services describe "$POSTER_SVC" --project="$PROJECT" --region="$REGION" --format='value(status.url)')"
   gcloud scheduler jobs describe "$VIDEO_JOB" --project="$PROJECT" --location="$REGION" >/dev/null 2>&1 && verb=update
   gc scheduler jobs "$verb" http "$VIDEO_JOB" --location="$REGION" \
-    --schedule="0,30 * * * *" --time-zone="America/New_York" \
+    --schedule="$every" --time-zone="America/New_York" \
     --uri="${url}/videos" --http-method=POST \
-    --oidc-service-account-email="$RUNTIME_SA" --oidc-token-audience="$url" \
+    --oidc-service-account-email="$INVOKER_SA" --oidc-token-audience="$url" \
     --attempt-deadline=600s --max-retry-attempts=0
 }
 

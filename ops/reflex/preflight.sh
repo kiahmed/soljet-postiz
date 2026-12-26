@@ -23,11 +23,12 @@ PROJECT="${GCP_PROJECT:-$(envget GCP_PROJECT)}"; PROJECT="${PROJECT:-$(gcloud co
 REGION="${GCP_REGION:-$(envget GCP_REGION)}"; REGION="${REGION:-${GCP_SCHEDULER_REGION:-$(envget GCP_SCHEDULER_REGION)}}"; REGION="${REGION:-us-central1}"
 TOPIC="${REFLEX_POSTS_TOPIC:-$(envget REFLEX_POSTS_TOPIC)}"; TOPIC="${TOPIC:-facades.reflex-signal-posts}"
 SUB="${REFLEX_PUBSUB_SUBSCRIPTION:-$(envget REFLEX_PUBSUB_SUBSCRIPTION)}"; SUB="${SUB:-facades.reflex-signal-posts.postiz}"
-RUNTIME_SA_ID="${FACADES_RUNTIME_SA_ID:-$(envget FACADES_RUNTIME_SA_ID)}"; RUNTIME_SA_ID="${RUNTIME_SA_ID:-facades-poster-sa}"
+RUNTIME_SA_ID="reflex-poster-sa"
 DEPLOYER_SA="${GCP_SA_EMAIL:-$(envget GCP_SA_EMAIL)}"; DEPLOYER_SA="${DEPLOYER_SA:-market-agent-sa@${PROJECT}.iam.gserviceaccount.com}"
 SECRET_POSTIZ="${POSTIZ_API_KEY_SECRET:-$(envget POSTIZ_API_KEY_SECRET)}"; SECRET_POSTIZ="${SECRET_POSTIZ:-postiz-api-key}"
 
 RUNTIME_SA="${RUNTIME_SA_ID}@${PROJECT}.iam.gserviceaccount.com"
+INVOKER_SA="facades-poster-sa@${PROJECT}.iam.gserviceaccount.com"
 SECRET_DEDUPE_DB="poster-dedupe-db-url-${PRODUCT}"
 POSTER_SVC="${PRODUCT}-poster"
 
@@ -62,7 +63,7 @@ for role in roles/run.admin roles/cloudbuild.builds.editor roles/artifactregistr
   if proj_has_role "serviceAccount:$DEPLOYER_SA" "$role"; then ok "$role"; else bad "$role" "grant: gcloud projects add-iam-policy-binding $PROJECT --member=serviceAccount:$DEPLOYER_SA --role=$role"; fi
 done
 
-# ── 3. runtime SA (facades-poster-sa, shared with Simmer/Matrix) ─────────
+# ── 3. runtime SA (Reflex's own) ─────────
 section "runtime SA ($RUNTIME_SA)"
 if gcq iam service-accounts describe "$RUNTIME_SA" --format='value(email)' >/dev/null; then
   ok "service account exists"
@@ -108,10 +109,10 @@ url="$(gcloud run services describe "$POSTER_SVC" --project="$PROJECT" --region=
 if [ -n "$url" ]; then
   ok "service $POSTER_SVC" "$url"
   if gcloud run services get-iam-policy "$POSTER_SVC" --project="$PROJECT" --region="$REGION" \
-       --flatten='bindings[].members' --filter="bindings.members:serviceAccount:$RUNTIME_SA AND bindings.role:roles/run.invoker" \
+       --flatten='bindings[].members' --filter="bindings.members:serviceAccount:$INVOKER_SA AND bindings.role:roles/run.invoker" \
        --format='value(bindings.role)' 2>/dev/null | grep -q .; then
-    ok "  └ run.invoker for runtime SA"
-  else bad "  └ run.invoker for runtime SA" "make reflex-deploy PART=--poster-only"; fi
+    ok "  └ run.invoker for the caller"
+  else bad "  └ run.invoker for the caller" "make reflex-deploy PART=--poster-only"; fi
 else
   warn "service $POSTER_SVC" "not deployed — make reflex-deploy PART=--poster-only"
 fi

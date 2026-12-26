@@ -35,7 +35,6 @@ LI_SCOPES = {"openid", "profile", "w_member_social", "r_basicprofile", "rw_organ
              "w_organization_social", "r_organization_social"}
 X_KEYS = ("reflex-x-api-key", "reflex-x-api-secret", "reflex-x-access-token", "reflex-x-access-secret")
 LI_KEY = "reflex-linkedin-access-token"
-LI_APP = ("reflex-linkedin-client-id", "reflex-linkedin-client-secret")
 CHUNK = 1024 * 1024
 EXPIRING_DAYS = 10
 
@@ -103,6 +102,12 @@ def _check(r):
     if r.status_code >= 400:
         raise RuntimeError(_why(r))
     return r
+
+
+def said(e: Exception) -> str:
+    """An error for a log or a mail. A network error can hold the address it called, so only its name."""
+    name = type(e).__name__
+    return name if isinstance(e, requests.RequestException) else f"{name}: {str(e)[:250]}"
 
 
 def _pct(s) -> str:
@@ -251,23 +256,45 @@ def _state(status: str, reason: str | None = None, expires: datetime | None = No
     return {"status": status, "reason": reason, "expires_at": expires.isoformat(timespec="seconds") if expires else None}
 
 
-def check_linkedin(keys: Keys, now: datetime) -> dict:
-    """Asks LinkedIn itself when the login ends and what it may do."""
-    r = requests.post("https://www.linkedin.com/oauth/v2/introspectToken", timeout=30, allow_redirects=False, data={
-        "client_id": keys.value(LI_APP[0]), "client_secret": keys.value(LI_APP[1]), "token": keys.value(LI_KEY)})
+def check_linkedin(keys: Keys, now: datetime, login: dict | None = None) -> dict:
+    """`login`: when it ends and what it may do, asked by ops/reflex/copy_keys.py on the laptop
+    (that needs the app's secret, which stays out of the cloud), for one secret version."""
+    r = LinkedIn(keys).call("GET", f"organizations/{LI_ORG}", timeout=30)
+    if r.status_code == 401:
+        return _state("expired", "LinkedIn no longer accepts the login; reconnect it")
+    if r.status_code == 403:
+        return _state("wrong_permissions", _why(r))
     if r.status_code != 200:
-        return _state("unknown", f"the check failed (HTTP {r.status_code})")
+        return _state("unknown", f"the check failed ({_why(r)})")
+    if not login or login.get("secret_version") != keys.version(LI_KEY):
+        return _state("ok", "it works; its end date isn't known")
+    odd = scope_problem(login["scopes"])
+    ends = datetime.fromisoformat(login["expires_at"])
+    if odd:
+        return _state("wrong_permissions", odd, ends)
+    days = (ends - now).total_seconds() / 86400
+    if days <= EXPIRING_DAYS:
+        return _state("expiring", f"ends in {max(0, int(days))} days", ends)
+    return _state("ok", None, ends)
+
+
+def introspect(client_id: str, client_secret: str, token: str) -> dict:
+    """{expires_at, scopes} from LinkedIn itself. Laptop only. Raises when the login is no longer active."""
+    r = requests.post("https://www.linkedin.com/oauth/v2/introspectToken", timeout=30, allow_redirects=False,
+                      data={"client_id": client_id, "client_secret": client_secret, "token": token})
+    if r.status_code != 200:
+        raise RuntimeError(f"LinkedIn answered HTTP {r.status_code}")
     d = r.json()
     if not d.get("active"):
-        return _state("expired", f"LinkedIn says the login is {d.get('status') or 'not active'}; reconnect it")
-    ends = datetime.fromtimestamp(int(d["expires_at"]), timezone.utc)
-    have = set(re.split(r"[,\s]+", d.get("scope") or "")) - {""}
-    if have != LI_SCOPES:
-        odd = [f"missing {', '.join(sorted(LI_SCOPES - have))}"] if LI_SCOPES - have else []
-        odd += [f"extra {', '.join(sorted(have - LI_SCOPES))}"] if have - LI_SCOPES else []
-        return _state("wrong_permissions", "; ".join(odd), ends)
-    days = (ends - now).total_seconds() / 86400
-    return _state("expiring", f"ends in {max(0, int(days))} days", ends) if days <= EXPIRING_DAYS else _state("ok", None, ends)
+        raise RuntimeError(f"LinkedIn says this login is {d.get('status') or 'not active'}")
+    return {"expires_at": datetime.fromtimestamp(int(d["expires_at"]), timezone.utc).isoformat(timespec="seconds"),
+            "scopes": sorted(set(re.split(r"[,\s]+", d.get("scope") or "")) - {""})}
+
+
+def scope_problem(scopes) -> str | None:
+    have = set(scopes)
+    parts = [f"{word} {', '.join(sorted(x))}" for word, x in (("missing", LI_SCOPES - have), ("extra", have - LI_SCOPES)) if x]
+    return "; ".join(parts) or None
 
 
 def check_x(keys: Keys, now: datetime) -> dict:
@@ -283,15 +310,16 @@ def check_x(keys: Keys, now: datetime) -> dict:
     return _state("ok")
 
 
-def credentials(old: dict, now: datetime) -> dict:
+def credentials(old: dict, now: datetime, login: dict | None = None) -> dict:
     """status/credentials.json. Asks a platform once a day, or when its key changed. Never holds a key."""
     out = {}
-    for ch, name, check in (("linkedin", LI_KEY, check_linkedin), ("x", X_KEYS[2], check_x)):
+    for ch, name, check in (("linkedin", LI_KEY, lambda k, n: check_linkedin(k, n, login)), ("x", X_KEYS[2], check_x)):
         keys, was = Keys(), (old.get("channels") or {}).get(ch) or {}
         try:
             version = keys.version(name)
             fresh = was.get("checked_at") and (now - datetime.fromisoformat(was["checked_at"])).total_seconds() < 86000
-            if was.get("secret_version") == version and fresh and was["status"] != "unknown":
+            known = ch != "linkedin" or bool(was.get("expires_at")) == bool(login and login.get("secret_version") == version)
+            if was.get("secret_version") == version and fresh and known and was["status"] != "unknown":
                 out[ch] = was
                 continue
             out[ch] = {**check(keys, now), "secret_version": version}

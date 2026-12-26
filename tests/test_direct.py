@@ -118,23 +118,37 @@ def test_what_an_answer_means(net, code, kind):
 
 
 # ----------------------------------------------------------------- credentials
-def li(scope=",".join(d.LI_SCOPES), days=30, active=True):
-    return R(data={"active": active, "status": "active" if active else "expired", "scope": scope,
-                   "expires_at": int((NOW + timedelta(days=days)).timestamp())})
+def login(scopes=d.LI_SCOPES, days=30, version="3"):
+    return {"secret_version": version, "scopes": sorted(scopes), "expires_at": (NOW + timedelta(days=days)).isoformat()}
 
 
-@pytest.mark.parametrize("answer,status", [
-    (li(), "ok"), (li(days=9), "expiring"), (li(active=False), "expired"), (li(scope="openid,profile"), "wrong_permissions"),
-    (li(scope=",".join(d.LI_SCOPES | {"r_ads"})), "wrong_permissions"), (R(500), "unknown"), (TimeoutError("SECRET-x"), "unknown")])
-def test_linkedin_login_check(net, monkeypatch, answer, status):
+@pytest.mark.parametrize("answer,known,status", [
+    (R(), login(), "ok"), (R(), login(days=9), "expiring"), (R(401), login(), "expired"), (R(403), login(), "wrong_permissions"),
+    (R(), login({"openid"}), "wrong_permissions"), (R(), login(d.LI_SCOPES | {"r_ads"}), "wrong_permissions"),
+    (R(), None, "ok"), (R(), login(days=1, version="2"), "ok"), (R(500), login(), "unknown"),
+    (TimeoutError("SECRET-x"), login(), "unknown")])
+def test_linkedin_login_check(net, monkeypatch, answer, known, status):
     monkeypatch.setattr(d, "Keys", K)
     net.answers = [answer, R(data={"data": {"id": d.X_USER}}, headers={"x-access-level": "read-write"})]
-    out = d.credentials({}, NOW)
+    out = d.credentials({}, NOW, known)
     assert out["channels"]["linkedin"]["status"] == status and out["channels"]["x"]["status"] == "ok"
     assert "SECRET" not in json.dumps(out)
     net.calls.clear()
-    if status not in ("unknown",):
-        assert d.credentials(out, NOW + timedelta(hours=1))["channels"] == out["channels"] and not net.calls   # once a day
+    if status != "unknown" and out["channels"]["linkedin"]["expires_at"] or known is None:
+        assert d.credentials(out, NOW + timedelta(hours=1), known)["channels"] == out["channels"] and not net.calls   # once a day
+
+
+def test_introspection(net):
+    net.answers = [R(data={"active": True, "scope": ",".join(d.LI_SCOPES), "expires_at": int(NOW.timestamp())}),
+                   R(data={"active": False, "status": "expired"})]
+    got = d.introspect("i", "s", "t")
+    assert d.scope_problem(got["scopes"]) is None and datetime.fromisoformat(got["expires_at"]) == NOW
+    with pytest.raises(RuntimeError, match="expired"):
+        d.introspect("i", "s", "t")
+
+
+def test_a_network_error_shows_no_address():
+    assert d.said(d.requests.ConnectionError("https://www.linkedin.com/dms-uploads/SECRET")) == "ConnectionError"
 
 
 def test_x_keys_of_another_account_are_caught(net):
@@ -295,7 +309,19 @@ def img(monkeypatch, tmp_path):
 
     class P:
         made, posts, noted, err = 0, [], [], None
-        def upload(self, *a): return {"id": "1", "path": "p"} if len(a) == 1 else "m"
+        keys, broken, up_err = set(), False, None
+
+        def claim(self, k, meta):
+            if self.broken:
+                raise ConnectionError
+            new = k not in self.keys
+            self.keys.add(k)
+            return new
+        def release(self, k): self.keys.discard(k)
+        def upload(self, *a, wait_s=0):
+            if self.up_err and len(a) == 2:
+                raise self.up_err
+            return {"id": "1", "path": "p"} if len(a) == 1 else "m"
         def platform(self, ch): self.ch = ch; return self
         def post(self, text, media, alt="", reply_to=None):
             if self.err:
@@ -304,7 +330,8 @@ def img(monkeypatch, tmp_path):
             return "9", "https://u/9"
         def create_post(self, **kw): self.posts.append(("postiz", kw["integration_ids"][0])); return [{"postId": "z"}]
     p = P()
-    p.posts, p.noted = [], []
+    p.posts, p.noted, p.keys, p.mails = [], [], set(), []
+    monkeypatch.setattr(g, "alert", lambda s, b: p.mails.append(s))
 
     def client(**kw):
         p.made += 1
@@ -316,7 +343,7 @@ def img(monkeypatch, tmp_path):
     monkeypatch.setattr(rp.posted_log, "mark_posted", lambda **k: None)
     monkeypatch.setattr(ps, "image_post", lambda *a, **k: p.noted.append((a[2], k["state"])))
     p.run = lambda on, mode="now", parts=("body",): rp._publish(
-        Tier(on), ["X", "LinkedIn"], source_id="s", png=b"png", alt="alt", parts_for=lambda lbl: list(parts), mode=mode)
+        Tier(on), ["X", "LinkedIn"], source_id="s", png=b"png", alt="alt", parts_for=lambda lbl: list(parts), mode=mode, dedupe=p)
     return p
 
 
@@ -325,7 +352,9 @@ def test_image_posts_follow_the_switch(img):
     img.posts.clear()
     img.run("x")
     assert [x[0] for x in img.posts] == ["x", "postiz"] and img.noted == [("X", "published")]
+    assert img.run("x")["status"] == "duplicate" and len(img.posts) == 2
     img.posts.clear()
+    img.keys.clear()
     img.made = 0
     img.run("x,linkedin", parts=("body", "link"))
     assert img.made == 0 and img.posts == [("x", "body", "m", "alt", None), ("x", "link", None, "", "9"),
@@ -337,10 +366,33 @@ def test_a_draft_run_never_posts_directly(img):
     assert [x[0] for x in img.posts] == ["postiz", "postiz"]
 
 
-def test_a_failed_direct_image_post_is_reported(img):
+def test_an_unclear_image_post_counts_as_posted(img):
     img.err = TimeoutError("t")
-    r = img.run("x,linkedin")
-    assert r["status"] == "error" and img.noted == [("X", "failed"), ("LinkedIn", "failed")]
+    assert img.run("x,linkedin")["status"] == "posted" and len(img.mails) == 2
+    assert img.noted == [("X", "unknown"), ("LinkedIn", "unknown")]
+    img.err = None
+    assert img.run("x,linkedin")["status"] == "duplicate" and not img.posts
+
+
+@pytest.mark.parametrize("err,up_err", [(d.Rejected("no"), None), (d.Later("429"), None), (None, TimeoutError("t"))])
+def test_a_certain_failure_may_be_tried_again(img, err, up_err):
+    img.err, img.up_err = err, up_err
+    assert img.run("x,linkedin")["status"] == "error" and img.noted == [("X", "failed"), ("LinkedIn", "failed")]
+    img.err = img.up_err = None
+    assert img.run("x,linkedin")["status"] == "posted"
+
+
+def test_a_crash_while_posting_an_image_is_not_repeated(img):
+    img.err = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        img.run("x")
+    img.err = None
+    assert img.run("x")["status"] == "duplicate"
+
+
+def test_no_dedupe_key_no_image_post(img):
+    img.broken = True
+    assert img.run("x")["status"] == "error" and not img.posts
 
 
 # ------------------------------------------------------------------ posts.json

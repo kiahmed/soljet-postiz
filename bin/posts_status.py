@@ -82,6 +82,8 @@ def credentials() -> None:
     try:
         blob = v._bucket().get_blob("status/credentials.json")
         old = json.loads(blob.download_as_bytes()) if blob else {}
-        v.publish_status("credentials.json", direct.credentials(old, _now()))
+        blob = v._bucket().get_blob("status/linkedin_login.json")       # from ops/reflex/copy_keys.py
+        login = json.loads(blob.download_as_bytes()) if blob else None
+        v.publish_status("credentials.json", direct.credentials(old, _now(), login))
     except Exception as e:  # noqa: BLE001
         _log("credentials_check_failed", error=type(e).__name__)

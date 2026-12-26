@@ -6,20 +6,23 @@
 
 Run the linkedin one after each reconnect in Postiz (every 60 days): the cloud then uses
 that same login, so its permissions are Postiz's own. Values travel on stdin only and are
-never printed; a secret whose newest version is already the same is left alone. Postiz is
-only read.
+never printed; a secret whose newest version is already the same is left alone, and older
+versions are disabled once a new one is in. LinkedIn is asked first whether the login works,
+until when, and for what; one with other permissions than Postiz's is not stored. The
+LinkedIn app's own id and secret stay on this laptop. Postiz is only read.
 """
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from src.lib.direct import LI_APP, LI_KEY, LI_ORG, X_KEYS, X_USER  # noqa: E402
+from src.lib.direct import LI_KEY, LI_ORG, X_KEYS, X_USER, introspect, scope_problem  # noqa: E402
 
-READER = "facades-poster-sa"
+READER = "reflex-poster-sa"             # reflex-poster only; the other posters run as facades-poster-sa
 
 
 def env(name: str) -> str:
@@ -43,7 +46,7 @@ def gcloud(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(["gcloud", *args, f"--project={env('GCP_PROJECT')}"], input=stdin, capture_output=True, text=True)
 
 
-def put(name: str, value: str) -> None:
+def put(name: str, value: str) -> str:
     if not value or any(c.isspace() for c in value):
         raise SystemExit(f"{name}: no usable value")
     if gcloud("secrets", "describe", name).returncode and gcloud(
@@ -55,9 +58,18 @@ def put(name: str, value: str) -> None:
         raise SystemExit(f"{name}: could not add the version")
     else:
         print(f"  {name}: new version added")
+    out = gcloud("secrets", "versions", "list", name, "--filter=state=enabled", "--sort-by=~createTime",
+                 "--format=value(name.basename())")
+    versions = out.stdout.split()
+    if out.returncode or not versions:
+        raise SystemExit(f"{name}: could not list its versions")
+    for old in versions[1:]:
+        if gcloud("secrets", "versions", "disable", old, f"--secret={name}").returncode:
+            print(f"  {name}: could not disable old version {old}")
     if gcloud("secrets", "add-iam-policy-binding", name, "--role=roles/secretmanager.secretAccessor",
               f"--member=serviceAccount:{READER}@{env('GCP_PROJECT')}.iam.gserviceaccount.com").returncode:
         raise SystemExit(f"{name}: could not let the poster read it")
+    return versions[0]
 
 
 def main() -> None:
@@ -66,16 +78,22 @@ def main() -> None:
     if set(which) - {"x", "linkedin"}:
         raise SystemExit(__doc__)
     if "--apply" not in sys.argv:
-        print("would copy:", ", ".join([*(X_KEYS if "x" in which else ()), *((*LI_APP, LI_KEY) if "linkedin" in which else ())]))
+        print("would copy:", ", ".join([*(X_KEYS if "x" in which else ()), *((LI_KEY,) if "linkedin" in which else ())]))
         return
     if "x" in which:
         token, secret = postiz_token("x", X_USER).split(":")
         for name, value in zip(X_KEYS, (env("X_API_KEY"), env("X_API_SECRET"), token, secret)):
             put(name, value)
     if "linkedin" in which:
-        for name, value in zip((*LI_APP, LI_KEY), (env("LINKEDIN_CLIENT_ID"), env("LINKEDIN_CLIENT_SECRET"),
-                                                   postiz_token("linkedin-page", LI_ORG))):
-            put(name, value)
+        token = postiz_token("linkedin-page", LI_ORG)
+        login = introspect(env("LINKEDIN_CLIENT_ID"), env("LINKEDIN_CLIENT_SECRET"), token)
+        if odd := scope_problem(login["scopes"]):
+            raise SystemExit(f"not stored, its permissions differ from Postiz's: {odd}")
+        login = {"secret_version": put(LI_KEY, token), **login}
+        if gcloud("storage", "cp", "-", f"gs://{env('GCP_PROJECT')}-gtm-videos/status/linkedin_login.json",
+                  "--content-type=application/json", stdin=json.dumps(login)).returncode:
+            raise SystemExit("the login is stored, but its end date could not be saved: run this again")
+        print(f"  the LinkedIn login ends {login['expires_at']}")
 
 
 if __name__ == "__main__":

@@ -63,7 +63,7 @@ from src.lib.sources.reflex_posts import ReflexPostsDB  # noqa: E402
 from src.lib.thread import max_chars_for_channel  # noqa: E402
 from src.lib import news_text, posted_log, reflex_text  # noqa: E402
 from src.lib.xlen import x_len  # noqa: E402
-from src.lib.direct import Direct  # noqa: E402
+from src.lib.direct import Direct, Later, Rejected, said  # noqa: E402
 
 TIER_ID = "reflex"
 BRAND_TAGS = ("#reflex", "#facadesreflex")      # never trimmed (case-insensitive)
@@ -102,10 +102,41 @@ class Dedupe:
         self.store = DedupeStore("reflex")
 
     def seen(self, k: str) -> bool:
-        return self.store.seen(k)
+        if not self.store.seen(k):
+            return False
+        if not self.store.dsn:
+            return True
+        try:
+            return self.store._q(self.RELEASED, (k,), fetch=True) is None
+        except Exception:  # noqa: BLE001 - it was seen: the safe side
+            return True
 
     def mark(self, k: str, meta: dict) -> None:
         self.store.mark(k, meta)
+
+    # the poster's database role can't delete, so a released key is a state, not a missing row
+    RELEASED = ("select 1 from poster_dedupe.posted where product = 'reflex' and dedupe_key = %s "
+                "and state = 'released'")
+    CLAIM = ("insert into poster_dedupe.posted as p (product, dedupe_key, state, mode, meta) "
+             "values ('reflex', %s, 'claimed', 'now', %s::jsonb) on conflict (product, dedupe_key) do update "
+             "set state = 'claimed', posted_at = now() where p.state = 'released' returning 1")
+    RELEASE = ("update poster_dedupe.posted set state = 'released' where product = 'reflex' and dedupe_key = %s "
+               "and state = 'claimed'")
+
+    def claim(self, k: str, meta: dict) -> bool:
+        """Mark BEFORE posting. False when someone else has it; raises when it can't be
+        saved: then nothing may be posted."""
+        if not self.store.dsn:
+            if self.seen(k):
+                return False
+            self.mark(k, meta)
+            return True
+        return self.store._q(self.CLAIM, (k, json.dumps(meta)), fetch=True) is not None
+
+    def release(self, k: str) -> None:
+        """Every channel refused it for certain: a later try is fine."""
+        if self.store.dsn:
+            self.store._q(self.RELEASE, (k,))
 
     # ET calendar periods: "day:2026-09-30", "week:2026-W40" (ISO week,
     # Mon-Sun) — the weekly recap's once-per-week key.
@@ -579,7 +610,7 @@ def process_event(raw_evt: dict, *, tier, dedupe: Dedupe, db: ReflexPostsDB | No
             result.update(_publish(
                 tier, iids, source_id=event_id, png=row.get("image_png"),
                 alt=alt_text(tier, row),
-                parts_for=lambda lbl: signal_parts(tier, lbl, row), mode=mode))
+                parts_for=lambda lbl: signal_parts(tier, lbl, row), mode=mode, dedupe=dedupe))
             if result["status"] == "posted":
                 dedupe_meta = {"post_id": post_id, "mode": mode}
                 if mode == "draft":
@@ -600,8 +631,9 @@ def process_event(raw_evt: dict, *, tier, dedupe: Dedupe, db: ReflexPostsDB | No
 
 
 def _publish(tier, iids: list[str], *, source_id: str, png: bytes | None, alt: str,
-             parts_for, mode: str, source_type: str = "reflex_post") -> dict:
-    """Upload the image once, then post parts_for(label) per channel."""
+             parts_for, mode: str, source_type: str = "reflex_post", dedupe: Dedupe | None = None) -> dict:
+    """Upload the image once, then post parts_for(label) per channel. With a direct channel the
+    dedupe key is written before anything is posted, so a crash can't lead to a second post."""
     event_id = source_id
     raw, png = bytes(png) if png else None, _write_png(source_id, png)
     if not raw:
@@ -620,6 +652,12 @@ def _publish(tier, iids: list[str], *, source_id: str, png: bytes | None, alt: s
     if client and not media and not direct_iids:
         return {"status": "error", "reason": "image upload failed"}
 
+    if direct_iids:
+        try:
+            if not dedupe.claim(event_id, {"claimed": True}):
+                return {"status": "duplicate"}
+        except Exception as e:  # noqa: BLE001
+            return {"status": "error", "reason": f"not posted, the dedupe key can't be saved: {type(e).__name__}"}
     posted_channels = []
     own = Direct()
     texts = {}
@@ -646,7 +684,13 @@ def _publish(tier, iids: list[str], *, source_id: str, png: bytes | None, alt: s
             posted_channels.append({"channel": lbl, "state": "ERROR", "error": str(e)[:300]})
             _log("post_failed", event_id=event_id, channel=lbl, error=str(e)[:300])
 
-    ok = [c for c in posted_channels if c["state"] in ("PUBLISHED", "DRAFT")]
+    # UNKNOWN may be out, so it counts as posted: never sent again
+    ok = [c for c in posted_channels if c["state"] in ("PUBLISHED", "DRAFT", "UNKNOWN")]
+    if direct_iids and not ok:
+        try:
+            dedupe.release(event_id)
+        except Exception as e:  # noqa: BLE001 - it stays blocked, the safe side
+            _log("release_failed", event_id=event_id, error=type(e).__name__)
     if ok:
         posted_log.mark_posted(source_type=source_type, source_id=event_id, tier=TIER_ID,
                                mode=mode, text=texts.get("X") or next(iter(texts.values())),
@@ -664,25 +708,30 @@ def _direct(tier, label: str) -> bool:
 
 def _post_direct(own: Direct, label: str, parts: list[str], png: bytes, alt: str, event_id: str, kind: str) -> dict:
     """One image post straight to X or LinkedIn. Tried once: an unclear answer is never sent again."""
-    text, out = "\n\n".join(parts), {"channel": label}
+    text, out, sent = "\n\n".join(parts), {"channel": label}, False
     try:
         p = own.platform({"X": "x", "LinkedIn": "linkedin"}[label])
-        media = p.upload(png, "image/png")
+        media = p.upload(png, "image/png", wait_s=45)
         if label != "X":
             parts = [text]
+        sent = True
         pid, url = p.post(parts[0], media, alt)
         out.update(state="PUBLISHED", post_id=pid, url=url)
         _log("posted", event_id=event_id, channel=label, mode="now", post_id=pid, url=url, via="direct")
     except Exception as e:  # noqa: BLE001
-        out.update(state="ERROR", error=f"{type(e).__name__}: {str(e)[:250]}")
-        _log("post_failed", event_id=event_id, channel=label, error=out["error"], via="direct")
+        maybe = sent and not isinstance(e, (Rejected, Later))
+        out.update(state="UNKNOWN" if maybe else "ERROR", error=said(e))
+        _log("post_unclear" if maybe else "post_failed", event_id=event_id, channel=label, error=out["error"], via="direct")
+        if maybe:
+            video_cloud.g.alert(f"{label}: check whether a post is out", f"{event_id}\n{out['error']}\nNot sent again.")
     if out["state"] == "PUBLISHED":
         for reply in parts[1:]:
             try:
                 p.post(reply, None, reply_to=out["post_id"])
             except Exception as e:  # noqa: BLE001 - the post itself is out
-                _log("reply_failed", event_id=event_id, error=f"{type(e).__name__}: {str(e)[:200]}")
-    posts_status.image_post(event_id, kind, label, text, png, state="published" if out["state"] == "PUBLISHED" else "failed",
+                _log("reply_failed", event_id=event_id, error=said(e))
+    posts_status.image_post(event_id, kind, label, text, png,
+                            state={"PUBLISHED": "published", "UNKNOWN": "unknown"}.get(out["state"], "failed"),
                             platform_id=out.get("post_id"), url=out.get("url"), error=out.get("error"))
     return out
 
@@ -725,7 +774,7 @@ def run_recap(tier, dedupe: Dedupe, *, db: ReflexPostsDB | None = None,
         return result
     result.update(_publish(tier, iids, source_id=key, png=(best or {}).get("image_png"),
                            alt=alt, parts_for=lambda lbl: with_cta(tier, lbl, text), mode=mode,
-                           source_type="reflex_recap"))
+                           source_type="reflex_recap", dedupe=dedupe))
     if result["status"] == "posted" and mode != "draft":
         dedupe.mark(key, {"mode": mode, "posts": len(rows)})
     return result

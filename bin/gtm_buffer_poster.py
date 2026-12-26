@@ -47,7 +47,7 @@ from zoneinfo import ZoneInfo
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
-from src.lib.direct import Later, MissingKey, Rejected  # noqa: E402,F401  (Rejected: refused, nothing was posted)
+from src.lib.direct import Later, MissingKey, Rejected, said  # noqa: E402,F401  (Rejected: refused, nothing was posted)
 from src.lib.post_rules import broken  # noqa: E402
 
 ET = ZoneInfo("America/New_York")
@@ -841,7 +841,7 @@ def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict) -> N
             later(f"{_who(r, ch)} can't be reached: {e}")
             continue
         except Exception as e:  # noqa: BLE001 - nothing is public yet
-            later(f"upload failed: {type(e).__name__}: {str(e)[:200]}")
+            later(f"upload failed: {said(e)}")
             continue
         if not current():
             _log("changed_before_sending", item=item_id, channel=ch)
@@ -860,7 +860,7 @@ def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict) -> N
         except Rejected as e:
             r.update(status="failed", error=str(e)[:300])
         except Exception as e:  # noqa: BLE001 - it may be out: never retry
-            r.update(status="unknown", error=f"{type(e).__name__}: {str(e)[:250]}")
+            r.update(status="unknown", error=said(e))
         _write("receipts.json", receipts)
         if r["status"] != "published":
             stop.add(ch)
