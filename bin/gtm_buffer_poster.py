@@ -339,7 +339,7 @@ def problem(item: dict, ch: str) -> str | None:
     if ch == "youtube_shorts" and (c.get("category") or "Education") not in YT_CATEGORIES:
         return f"unknown YouTube category {c['category']!r}"
     why = broken(ch, c.get("description" if ch == "youtube_shorts" else "text"), c.get("title"))
-    if why:
+    if why or item.get("draft"):                # a draft (bin/drafts.py) has no clip yet
         return why
     if STORE:
         return STORE.clip_problem(item)

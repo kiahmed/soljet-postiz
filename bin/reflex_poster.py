@@ -52,7 +52,7 @@ from zoneinfo import ZoneInfo
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from bin import inbox, posts_status, video_cloud  # noqa: E402
+from bin import drafts, inbox, posts_status, video_cloud  # noqa: E402
 from bin._common import integration_ids_for, load_dotenv  # noqa: E402
 from src.lib.poster_dedupe import DedupeStore  # noqa: E402
 from src.lib.channel_dispatch import channel_label  # noqa: E402
@@ -858,6 +858,8 @@ def build_app(tier, dedupe, *, mode, dry_run):
     @app.post("/")
     def push():  # noqa: ANN202
         raw = request.get_json(force=True, silent=True) or {}
+        if drafts.is_request(raw):              # videos waiting for review on GTM's board
+            return "", 204 if not video_cloud.enabled() or drafts.handle(raw) else 503
         if inbox.is_fetch(raw):                 # GTM's board asks for new comments
             return "", 204 if not video_cloud.enabled() or inbox.handle(raw) else 503
         if video_cloud.is_video(raw):           # GTM's videos share Reflex's topic
@@ -878,8 +880,10 @@ def build_app(tier, dedupe, *, mode, dry_run):
     @app.post("/videos")
     def videos():  # noqa: ANN202 - Cloud Scheduler: links, failures, waiting videos, clips to delete
         if video_cloud.enabled():
+            start = time.monotonic()
             video_cloud.tick(wait_s=90)
             posts_status.credentials()
+            drafts.tick(540 - (time.monotonic() - start))
         return "", 204
 
     @app.post("/recap")

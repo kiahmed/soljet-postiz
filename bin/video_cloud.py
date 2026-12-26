@@ -78,6 +78,7 @@ class Store:
     """What gtm_buffer_poster reads and writes, for one pass."""
     def __init__(self):
         self.end = time.monotonic() + PASS_S
+        self.news: dict[str, dict] = {}
         self.saved: dict[str, dict] = {}        # item_id -> receipts as they are in the database
         self.file: tuple[str, Path] | None = None
         self.problems: dict | None = None       # approved videos that are stuck, for GTM's board
@@ -92,7 +93,14 @@ class Store:
     def read(self, name: str, default: dict) -> dict:
         rows = _sql(f"select substr(dedupe_key, 7), meta from poster_dedupe.posted where {_ME}", (), fetch=True)
         if name == "news_text.json":
-            return {m["item"]["headline"]: m["news"] for _, m in rows if m.get("news")}
+            from bin import drafts
+            try:
+                drafted = drafts.news_lines()   # the line the owner saw in the draft
+            except Exception as e:  # noqa: BLE001 - then it is asked for again
+                drafted = {}
+                g._log("draft_lines_failed", error=type(e).__name__)
+            self.news = drafted | {m["item"]["headline"]: m["news"] for _, m in rows if m.get("news")}
+            return dict(self.news)
         self.saved = {i: m["receipts"] for i, m in rows if m.get("receipts")}
         return {**default, "items": json.loads(json.dumps(self.saved))}
 
@@ -102,6 +110,8 @@ class Store:
         so two passes at once still can't create it twice."""
         if name == "news_text.json":
             for head, news in data.items():
+                if self.news.get(head) == news:
+                    continue
                 _sql(f"update poster_dedupe.posted set meta = meta || jsonb_build_object('news', %s::jsonb) "
                      f"where {_ME} and meta->'item'->>'headline' = %s", (json.dumps(news), head))
             return
@@ -179,6 +189,7 @@ def save(raw: dict) -> str:
         item = body["item"]
         if item["item_id"] != item_id or not isinstance(item.get("channels"), dict):
             raise ValueError("item does not match its message")
+        item.pop("draft", None)                 # only bin/drafts.py sets it
         clip = item["media"]["clip"]
         blob = _bucket().get_blob(_blob_name(clip))
         item["media"] = {"clip": clip, "size": blob.size if blob else 0,
