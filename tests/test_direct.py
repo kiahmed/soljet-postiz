@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bin import gtm_buffer_poster as g, posts_status as ps, video_cloud as v  # noqa: E402
-from src.lib import direct as d  # noqa: E402
+from src.lib import cloud_keys, direct as d  # noqa: E402
 from tests.test_gtm_buffer_poster import RAW, WED  # noqa: E402
 from tests.test_video_cloud import World, msg  # noqa: E402
 
@@ -54,7 +54,7 @@ def net(monkeypatch):
 
 def test_x_signature_is_x_own_example(monkeypatch):
     """The worked example in X's "Creating a signature" page."""
-    monkeypatch.setattr(d.secrets, "token_hex", lambda n: "kYjzVBB8Y0ZFabxSWbWovY3uYSQ2pTgmZeNu2VS4cg")
+    monkeypatch.setattr(cloud_keys.secrets, "token_hex", lambda n: "kYjzVBB8Y0ZFabxSWbWovY3uYSQ2pTgmZeNu2VS4cg")
     monkeypatch.setattr(d.time, "time", lambda: 1318622958)
     x = d.X.__new__(d.X)
     x.k = ["xvz1evFS4wEEPTGEFPHBog", "kAcSOqF21Fu85e7zjz7ZN2U4ZRhfV3WpwPAoE3Z7kBw",

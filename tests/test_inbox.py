@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bin import inbox as b  # noqa: E402
+from src.lib import cloud_keys  # noqa: E402
 
 NOW = datetime(2026, 12, 26, 15, 0, tzinfo=timezone.utc)
 
@@ -33,6 +34,8 @@ class World:
         mp.setattr(b, "_now", lambda: self.now)
         mp.setattr(b, "_bucket", lambda: self)
         mp.setattr(b, "_send", self.send)
+        self.tweets, self.xq = [], []
+        mp.setattr(b, "_get_mentions", self.mentions)
 
     def send(self, body):
         q = json.loads(body)
@@ -51,6 +54,15 @@ class World:
         end = start + len(part)
         return {"data": {"engagementInboxByChannelIds": {"edges": [{"node": c} for c in part], "pageInfo": {
             "hasNextPage": end < len(self.comments[ch]), "endCursor": str(end)}}}}
+
+    def mentions(self, q):
+        self.xq.append(dict(q))
+        if "x" in self.down:
+            raise RuntimeError("X answered HTTP 429")
+        i = int(q.get("pagination_token", 0))
+        more = {"next_token": str(i + 1)} if i + 1 < len(self.tweets) else {}
+        return {"data": self.tweets[i], "meta": more, "includes": {"users": [
+            {"id": "7", "name": "Sam", "username": "sam"}]}} if self.tweets else {"meta": {"result_count": 0}}
 
     def get_blob(self, name): return self.blob(name) if name in self.files else None
 
@@ -80,8 +92,37 @@ def test_first_fetch(w):
     assert w.file["request_id"] == "req-00001" and i["id"] == "tiktok:c1" and i["our_post_url"] == "https://t/1"
     assert (i["url"], i["author_handle"], i["kind"], i["edited_at"]) == (None, "sam", "comment", None)
     st = {c: v["status"] for c, v in w.file["channels"].items()}
-    assert st == {"tiktok": "ok", "instagram_reels": "ok", "youtube_shorts": "ok", "x": "error", "linkedin": "error"}
-    assert w.file["channels"]["x"]["reason"] == "not set up yet"
+    assert st == {"tiktok": "ok", "instagram_reels": "ok", "youtube_shorts": "ok", "x": "ok", "linkedin": "error"}
+    assert "read comments" in w.file["channels"]["linkedin"]["reason"]
+
+
+def tweet(i, parent=None, top=None, to=b.X_USER, by="7", text="a &amp; b"):
+    return {"id": str(i), "author_id": by, "created_at": "2026-12-26T14:00:00.000Z", "text": text,
+            "conversation_id": str(top or i), **({"in_reply_to_user_id": to, "referenced_tweets": [
+                {"type": "replied_to", "id": str(parent)}]} if parent else {})}
+
+
+def test_x_comments_replies_and_mentions(w):
+    w.files["status/receipts.json"]["items"]["reflex:2"] = {"x": {"post_id": "pz", "url": "https://twitter.com/r/status/50"}}
+    w.tweets = [[tweet(1, 50, 50), tweet(2, 1, 50, to="7"), tweet(3)], [tweet(4, 60, 60, by=b.X_USER), tweet(5, 9, 8)]]
+    b.handle(msg(channels=["x"]))
+    i = {i["id"]: i for i in w.file["items"]}
+    assert not w.sent and len(w.xq) == 2 and w.xq[0]["start_time"] == "2026-09-27T15:00:00Z"
+    assert [i[f"x:{n}"]["kind"] for n in range(1, 6)] == ["comment", "reply", "mention", "comment", "reply"]
+    assert (i["x:1"]["text"], i["x:1"]["author_handle"], i["x:1"]["our_post_url"]) == ("a & b", "sam", "https://twitter.com/r/status/50")
+    assert i["x:2"]["parent_id"] == "x:1" and i["x:2"]["our_post_id"] == "50" and i["x:3"]["our_post_id"] is None
+    assert i["x:4"]["is_own"] and i["x:4"]["our_post_url"] == "https://x.com/i/status/60" and i["x:5"]["our_post_url"] is None
+
+
+def test_x_down_or_flooded(w):
+    w.tweets = [[tweet(n)] for n in range(b.X_PAGES + 1)]
+    b.handle(msg())
+    assert w.file["channels"]["x"]["truncated"] and len(w.xq) == b.X_PAGES
+    w.down.add("x")
+    w.now += timedelta(hours=1)
+    b.handle(msg("req-00002"))
+    assert w.file["channels"]["x"]["reason"] == "X answered HTTP 429" and w.file["channels"]["tiktok"]["status"] == "ok"
+    assert sum(i["channel"] == "x" for i in w.file["items"]) == b.X_PAGES
 
 
 def test_only_new_ones_are_asked_for_and_merged(w):
@@ -154,12 +195,32 @@ def test_it_can_never_post(w):
     tree = ast.parse(Path(b.__file__).read_text(encoding="utf-8"))
     mods = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} \
         | {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-    assert not {m for m in mods if m.split(".")[0] in ("bin", "src", "requests")}
+    assert {m for m in mods if m.split(".")[0] in ("bin", "src", "requests")} == {"src.lib.cloud_keys"}
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") in ("urlopen", "Request")]
-    door = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_send")
-    assert len(calls) == 2 and all(door.lineno <= c.lineno <= door.end_lineno for c in calls)
-    senders = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_send"]
-    assert len(senders) == 1
+    doors = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("_send", "_get_mentions")]
+    assert len(calls) == 4 and all(sum(d.lineno <= c.lineno <= d.end_lineno for d in doors) == 1 for c in calls)
+    senders = [n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call)
+               and getattr(n.func, "id", "") in ("_send", "_get_mentions")]
+    assert sorted(senders) == ["_get_mentions", "_send"]
+    keys = Path(cloud_keys.__file__).read_text(encoding="utf-8")
+    assert "api.x.com" not in keys and "linkedin.com" not in keys and "request(" not in keys and ".post(" not in keys
+
+
+def test_x_only_gets_a_read_of_our_mentions(monkeypatch):
+    seen = []
+
+    class K:
+        def value(self, n): return "k"
+
+    class A:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self, *a): return b"{}"
+    monkeypatch.setattr(b, "Keys", K)
+    monkeypatch.setattr(b.urllib.request, "urlopen", lambda r, timeout: seen.append(r) or A())
+    b._get_mentions({"max_results": "5", "expansions": "author_id"})
+    r = seen[0]
+    assert r.get_method() == "GET" and r.data is None and r.full_url.startswith(b.X_MENTIONS + "?")
 
 
 def test_route(w, monkeypatch):

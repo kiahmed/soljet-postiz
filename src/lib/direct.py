@@ -12,12 +12,8 @@ What an answer means decides whether a post may be tried again:
 """
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
 import os
 import re
-import secrets
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,15 +21,15 @@ from urllib.parse import quote
 
 import requests
 
+from src.lib.cloud_keys import X_KEYS, X_USER, Keys, MissingKey, oauth1
+
 X_API = "https://api.x.com/2/"
 LI_API = "https://api.linkedin.com/rest/"
 LI_VERSION = "202611"                       # LinkedIn keeps a version for about a year
 LI_ORG = "146668203"                        # the Reflex page
-X_USER = "2105475794445164544"              # Reflex's X account, whatever its handle is
 # exactly what Postiz asks for: a login with others would end the login of the other six pages
 LI_SCOPES = {"openid", "profile", "w_member_social", "r_basicprofile", "rw_organization_admin",
              "w_organization_social", "r_organization_social"}
-X_KEYS = ("reflex-x-api-key", "reflex-x-api-secret", "reflex-x-access-token", "reflex-x-access-secret")
 LI_KEY = "reflex-linkedin-access-token"
 CHUNK = 1024 * 1024
 EXPIRING_DAYS = 10
@@ -45,42 +41,6 @@ class Rejected(Exception):
 
 class Later(Exception):
     """Too many requests: nothing was posted, a later try is fine."""
-
-
-class MissingKey(Exception):
-    """A key is not in Secret Manager, or this service may not read it."""
-
-
-class Keys:
-    """The newest version of each secret, read once per Keys."""
-    def __init__(self):
-        self._seen: dict[str, tuple[str, str]] = {}
-        self._session = None
-
-    def _get(self, name: str) -> tuple[str, str]:
-        if name not in self._seen:
-            if self._session is None:
-                import google.auth
-                from google.auth.transport.requests import AuthorizedSession
-                creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
-                self._session = AuthorizedSession(creds)
-            r = self._session.get(f"https://secretmanager.googleapis.com/v1/projects/{os.environ['GCP_PROJECT']}"
-                                  f"/secrets/{name}/versions/latest:access", timeout=20)
-            if r.status_code in (400, 403, 404):
-                raise MissingKey(f"{name} is not set")
-            r.raise_for_status()
-            d = r.json()
-            value = base64.b64decode(d["payload"]["data"]).decode().strip()
-            if not value or re.search(r"\s", value):
-                raise MissingKey(f"{name} is empty or not a key")
-            self._seen[name] = value, d["name"].rsplit("/", 1)[1]
-        return self._seen[name]
-
-    def value(self, name: str) -> str:
-        return self._get(name)[0]
-
-    def version(self, name: str) -> str:
-        return self._get(name)[1]
 
 
 def _why(r) -> str:
@@ -110,10 +70,6 @@ def said(e: Exception) -> str:
     return name if isinstance(e, requests.RequestException) else f"{name}: {str(e)[:250]}"
 
 
-def _pct(s) -> str:
-    return quote(str(s), safe="-._~")
-
-
 class X:
     name = "X"
 
@@ -121,15 +77,7 @@ class X:
         self.k = [keys.value(n) for n in X_KEYS]
 
     def _auth(self, method: str, url: str, query: dict) -> str:
-        """OAuth 1.0a. A JSON or multipart body is not part of the signature; the query is."""
-        key, secret, token, token_secret = self.k
-        o = {"oauth_consumer_key": key, "oauth_nonce": secrets.token_hex(16), "oauth_signature_method": "HMAC-SHA1",
-             "oauth_timestamp": str(int(time.time())), "oauth_token": token, "oauth_version": "1.0"}
-        pairs = "&".join(f"{k}={v}" for k, v in sorted((_pct(k), _pct(v)) for k, v in {**o, **query}.items()))
-        base = "&".join(_pct(p) for p in (method, url, pairs))
-        o["oauth_signature"] = base64.b64encode(hmac.new(f"{_pct(secret)}&{_pct(token_secret)}".encode(), base.encode(),
-                                                         hashlib.sha1).digest()).decode()
-        return "OAuth " + ", ".join(f'{_pct(k)}="{_pct(v)}"' for k, v in sorted(o.items()))
+        return oauth1(self.k, method, url, query)
 
     def call(self, method: str, path: str, *, query: dict | None = None, timeout: int = 60, **kw):
         url = X_API + path

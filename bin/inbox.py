@@ -3,18 +3,23 @@
 GTM publishes on Reflex's topic (product=reflex, event=inbox_fetch, request_id);
 this fetches what is new per channel and overwrites status/engagement.json in the
 private bucket: the last 90 days, merged by id. A channel that fails keeps its old
-items and says why. Nothing here can reply, like, post or delete: Buffer gets one
-of the READS below and nothing else (tests/test_inbox.py holds that).
+items and says why. Nothing here can reply, like, post or delete: Buffer gets one of
+the READS below, X gets a GET of our mentions, and nothing else (tests/test_inbox.py
+holds that). LinkedIn refuses to list comments with our access (403, 2026-12-25).
 """
 from __future__ import annotations
 
 import base64
+import html
 import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
+
+from src.lib.cloud_keys import X_KEYS, X_USER, Keys, oauth1
 
 FILE = "status/engagement.json"
 SCHEMA = "soljet.engagement/v1"
@@ -27,8 +32,9 @@ API = "https://api.buffer.com"
 # channel -> Buffer's service and the account it must be (None = the only one)
 BUFFER = {"tiktok": ("tiktok", "reflex_news_trades"), "instagram_reels": ("instagram", None),
           "youtube_shorts": ("youtube", None)}
-LATER = ("x", "linkedin")               # need their own keys in the cloud first
-CHANNELS = (*BUFFER, *LATER)
+CHANNELS = (*BUFFER, "x", "linkedin")
+X_MENTIONS = f"https://api.x.com/2/users/{X_USER}/mentions"     # replies to us, and posts naming us; paid per item
+X_PAGE, X_PAGES = 100, 3
 READS = {
     "organizations": "query{account{organizations{id}}}",
     "channels": "query($o:OrganizationId!){channels(input:{organizationId:$o}){id name service isDisconnected}}",
@@ -77,6 +83,47 @@ def _buffer(read: str, variables: dict | None = None) -> dict:
     if out.get("errors"):
         raise RuntimeError("Buffer: " + "; ".join(str(e.get("message")) for e in out["errors"])[:200])
     return out["data"]
+
+
+def _get_mentions(query: dict) -> dict:
+    keys = Keys()
+    auth = oauth1([keys.value(n) for n in X_KEYS], "GET", X_MENTIONS, query)
+    req = urllib.request.Request(X_MENTIONS + "?" + urllib.parse.urlencode(query, quote_via=urllib.parse.quote),
+                                 headers={"Authorization": auth, "User-Agent": "python-client"}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"X answered HTTP {e.code}") from None
+
+
+def x_comments(since: datetime, ours: dict) -> tuple[list[dict], bool]:
+    """Replies to our posts and posts that name us. X never tells us about deleted ones."""
+    out, query = [], {"max_results": str(X_PAGE), "start_time": _iso(since), "expansions": "author_id",
+                      "tweet.fields": "created_at,author_id,conversation_id,in_reply_to_user_id,referenced_tweets",
+                      "user.fields": "name,username"}
+    for _ in range(X_PAGES):
+        got = _get_mentions(query)
+        people = {u["id"]: u for u in (got.get("includes") or {}).get("users") or []}
+        for t in got.get("data") or []:
+            who = people.get(t["author_id"]) or {}
+            parent = next((r["id"] for r in t.get("referenced_tweets") or [] if r["type"] == "replied_to"), None)
+            top = t.get("conversation_id")
+            to_us = bool(parent) and t.get("in_reply_to_user_id") == X_USER
+            kind = "mention" if not parent else "comment" if to_us and parent == top else "reply"
+            post = top if kind == "comment" or top in ours else None
+            out.append({
+                "channel": "x", "id": f"x:{t['id']}", "kind": kind, "author_name": who.get("name"),
+                "author_handle": who.get("username"), "text": html.unescape(t.get("text") or ""),
+                "published_at": _iso(_time(t["created_at"])), "url": f"https://x.com/i/status/{t['id']}",
+                "parent_id": f"x:{parent}" if kind == "reply" else None, "our_post_id": post,
+                "our_post_url": ours.get(post) or (f"https://x.com/i/status/{post}" if post else None),
+                "is_own": t["author_id"] == X_USER, "is_deleted": False})
+        after = (got.get("meta") or {}).get("next_token")
+        if not after:
+            return out, False
+        query["pagination_token"] = after
+    return out, True
 
 
 def _accounts() -> dict[str, tuple[str, str]]:
@@ -128,10 +175,11 @@ def merge(old: list[dict], new: list[dict], now: datetime) -> list[dict]:
 
 
 def our_posts() -> dict[str, str]:
-    """Buffer's post id -> the post's link, from the video receipts."""
+    """Buffer's post id, or X's own id -> the post's link, from the video receipts."""
     blob = _bucket().get_blob("status/receipts.json")
     items = json.loads(blob.download_as_bytes())["items"] if blob else {}
-    return {r["post_id"]: r["url"] for c in items.values() for r in c.values() if r.get("post_id") and r.get("url")}
+    out = {r["post_id"]: r["url"] for c in items.values() for r in c.values() if r.get("post_id") and r.get("url")}
+    return out | {u.rsplit("/", 1)[1]: u for c in items.values() if (u := (c.get("x") or {}).get("url"))}
 
 
 def fetch(request: dict) -> str:
@@ -147,7 +195,7 @@ def fetch(request: dict) -> str:
     channels, items = dict(old.get("channels") or {}), list(old.get("items") or [])
     accounts, broken, ours = {}, None, {}
     try:
-        accounts = _accounts()
+        accounts = _accounts() if set(BUFFER) & set(request["channels"]) else {}
     except Exception as e:  # noqa: BLE001 - shown per channel
         broken = str(e)[:200]
     try:
@@ -157,13 +205,13 @@ def fetch(request: dict) -> str:
     for ch in request["channels"]:
         was = channels.get(ch) or {}
         try:
-            if ch in LATER:
-                raise RuntimeError("not set up yet")
-            if broken or ch not in accounts:
+            if ch == "linkedin":
+                raise RuntimeError("LinkedIn doesn't let our app read comments")
+            if ch in BUFFER and (broken or ch not in accounts):
                 raise RuntimeError(broken or "not connected in Buffer")
             last = _time(was["ok_at"]) - OVERLAP if was.get("ok_at") else now - WINDOW
             since = max(request["since"] or last, now - WINDOW)
-            new, more = buffer_comments(ch, accounts[ch], since, ours)
+            new, more = x_comments(since, ours) if ch == "x" else buffer_comments(ch, accounts[ch], since, ours)
             items = merge(items, new, now)
             channels[ch] = {"status": "ok", "fetched_at": _iso(now), "ok_at": _iso(now), "reason": None,
                             "truncated": more, "dms": "not available"}
