@@ -163,7 +163,7 @@ deploy_poster(){
     --no-allow-unauthenticated \
     --service-account="$RUNTIME_SA" \
     --memory=2Gi --cpu=1 --timeout=600 \
-    --set-env-vars="GCP_PROJECT=${PROJECT},REFLEX_PUBSUB_SUBSCRIPTION=${SUB},POSTIZ_API_URL=https://dev.arboryx.ai,GTM_VIDEO_BUCKET=${VIDEO_BUCKET}${chan_env}" \
+    --set-env-vars="GCP_PROJECT=${PROJECT},REFLEX_PUBSUB_SUBSCRIPTION=${SUB},POSTIZ_API_URL=https://dev.arboryx.ai,GTM_VIDEO_BUCKET=${VIDEO_BUCKET},REFLEX_X_HANDLE=reflexnewstrade${chan_env}" \
     --set-secrets="POSTIZ_API_KEY=${SECRET_POSTIZ}:latest,REFLEX_POSTER_DEDUPE_DB_URL=${SECRET_DEDUPE_DB}:latest,OPENROUTER_API_KEY=${SECRET_OPENROUTER}:latest,BUFFER_KEY=${SECRET_BUFFER}:latest"
   # Pub/Sub push (auth as RUNTIME_SA) invokes the poster:
   gc run services add-iam-policy-binding "$POSTER_SVC" --region="$REGION" \
@@ -236,15 +236,15 @@ deploy_recap_job(){
 }
 
 # GTM's approved videos: a private bucket (clips are deleted once posted; 30 days
-# at the latest), and an hourly pass (at :20, once the :00 posts are out) for links,
-# failures and leftovers.
+# at the latest), and a pass at every :00 and :30: it posts what is due on the
+# direct channels (REFLEX_DIRECT_CHANNELS), then links, failures and leftovers.
 deploy_videos(){
   local b="gs://$VIDEO_BUCKET" url verb=create life
   echo "== GTM videos: $b + $VIDEO_JOB =="
   gcloud storage buckets describe "$b" --project="$PROJECT" >/dev/null 2>&1 \
     || gc storage buckets create "$b" --location="$REGION" --uniform-bucket-level-access --public-access-prevention
   life="$(mktemp)"
-  echo '{"rule":[{"action":{"type":"Delete"},"condition":{"age":30,"matchesPrefix":["reflex/"]}}]}' > "$life"
+  echo '{"rule":[{"action":{"type":"Delete"},"condition":{"age":30,"matchesPrefix":["reflex/"]}},{"action":{"type":"Delete"},"condition":{"age":60,"matchesPrefix":["posts/"]}}]}' > "$life"
   gc storage buckets update "$b" --lifecycle-file="$life" --clear-soft-delete
   rm -f "$life"
   gc storage buckets add-iam-policy-binding "$b" \
@@ -252,7 +252,7 @@ deploy_videos(){
   url="$(gcloud run services describe "$POSTER_SVC" --project="$PROJECT" --region="$REGION" --format='value(status.url)')"
   gcloud scheduler jobs describe "$VIDEO_JOB" --project="$PROJECT" --location="$REGION" >/dev/null 2>&1 && verb=update
   gc scheduler jobs "$verb" http "$VIDEO_JOB" --location="$REGION" \
-    --schedule="20 * * * *" --time-zone="America/New_York" \
+    --schedule="0,30 * * * *" --time-zone="America/New_York" \
     --uri="${url}/videos" --http-method=POST \
     --oidc-service-account-email="$RUNTIME_SA" --oidc-token-audience="$url" \
     --attempt-deadline=600s --max-retry-attempts=0

@@ -52,7 +52,7 @@ from zoneinfo import ZoneInfo
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from bin import inbox, video_cloud  # noqa: E402
+from bin import inbox, posts_status, video_cloud  # noqa: E402
 from bin._common import integration_ids_for, load_dotenv  # noqa: E402
 from src.lib.poster_dedupe import DedupeStore  # noqa: E402
 from src.lib.channel_dispatch import channel_label  # noqa: E402
@@ -63,6 +63,7 @@ from src.lib.sources.reflex_posts import ReflexPostsDB  # noqa: E402
 from src.lib.thread import max_chars_for_channel  # noqa: E402
 from src.lib import news_text, posted_log, reflex_text  # noqa: E402
 from src.lib.xlen import x_len  # noqa: E402
+from src.lib.direct import Direct  # noqa: E402
 
 TIER_ID = "reflex"
 BRAND_TAGS = ("#reflex", "#facadesreflex")      # never trimmed (case-insensitive)
@@ -602,26 +603,37 @@ def _publish(tier, iids: list[str], *, source_id: str, png: bytes | None, alt: s
              parts_for, mode: str, source_type: str = "reflex_post") -> dict:
     """Upload the image once, then post parts_for(label) per channel."""
     event_id = source_id
-    png = _write_png(source_id, png)
-    client = PostizClient(api_key=os.environ.get("POSTIZ_API_KEY"))
+    raw, png = bytes(png) if png else None, _write_png(source_id, png)
+    if not raw:
+        # The image IS the post — never publish Reflex text-only.
+        return {"status": "error", "reason": "image missing"}
+    direct_iids = {i for i in iids if mode == "now" and _direct(tier, channel_label(tier, i))}
+    client = PostizClient(api_key=os.environ.get("POSTIZ_API_KEY")) if set(iids) - direct_iids else None
     media: list[dict] = []
-    if png:
+    if client:
         try:
             up = _as_obj(client.upload(png))
             if up.get("id") and up.get("path"):
                 media.append({"id": up["id"], "path": up["path"], "alt": alt})
         except Exception as e:  # noqa: BLE001
             _log("upload_failed", media=str(png), error=str(e)[:300])
-    if not media:
-        # The image IS the post — never publish Reflex text-only.
-        return {"status": "error", "reason": "image missing or upload failed"}
+    if client and not media and not direct_iids:
+        return {"status": "error", "reason": "image upload failed"}
 
     posted_channels = []
+    own = Direct()
     texts = {}
     for iid in iids:
         lbl = channel_label(tier, iid)
         parts = parts_for(lbl)
         texts[lbl] = "\n\n".join(parts)
+        if iid in direct_iids:
+            posted_channels.append(_post_direct(own, lbl, parts, raw, alt, event_id,
+                                                "recap" if source_type == "reflex_recap" else "signal"))
+            continue
+        if not media:
+            posted_channels.append({"channel": lbl, "state": "ERROR", "error": "image upload failed"})
+            continue
         try:
             resp = client.create_post(parts=parts, integration_ids=[iid],
                                       mode=mode, media=media)
@@ -642,6 +654,37 @@ def _publish(tier, iids: list[str], *, source_id: str, png: bytes | None, alt: s
                                response={"channels": posted_channels})
     return {"status": "posted" if ok else "error", "rendered": texts,
             "result_channels": posted_channels}
+
+
+def _direct(tier, label: str) -> bool:
+    """Does this service post the channel itself (REFLEX_DIRECT_CHANNELS), or Postiz?"""
+    names = {c.strip() for c in str(tier.raw.get("REFLEX_DIRECT_CHANNELS") or "").split(",")}
+    return {"X": "x", "LinkedIn": "linkedin"}.get(label) in names
+
+
+def _post_direct(own: Direct, label: str, parts: list[str], png: bytes, alt: str, event_id: str, kind: str) -> dict:
+    """One image post straight to X or LinkedIn. Tried once: an unclear answer is never sent again."""
+    text, out = "\n\n".join(parts), {"channel": label}
+    try:
+        p = own.platform({"X": "x", "LinkedIn": "linkedin"}[label])
+        media = p.upload(png, "image/png")
+        if label != "X":
+            parts = [text]
+        pid, url = p.post(parts[0], media, alt)
+        out.update(state="PUBLISHED", post_id=pid, url=url)
+        _log("posted", event_id=event_id, channel=label, mode="now", post_id=pid, url=url, via="direct")
+    except Exception as e:  # noqa: BLE001
+        out.update(state="ERROR", error=f"{type(e).__name__}: {str(e)[:250]}")
+        _log("post_failed", event_id=event_id, channel=label, error=out["error"], via="direct")
+    if out["state"] == "PUBLISHED":
+        for reply in parts[1:]:
+            try:
+                p.post(reply, None, reply_to=out["post_id"])
+            except Exception as e:  # noqa: BLE001 - the post itself is out
+                _log("reply_failed", event_id=event_id, error=f"{type(e).__name__}: {str(e)[:200]}")
+    posts_status.image_post(event_id, kind, label, text, png, state="published" if out["state"] == "PUBLISHED" else "failed",
+                            platform_id=out.get("post_id"), url=out.get("url"), error=out.get("error"))
+    return out
 
 
 def run_recap(tier, dedupe: Dedupe, *, db: ReflexPostsDB | None = None,
@@ -783,7 +826,8 @@ def build_app(tier, dedupe, *, mode, dry_run):
     @app.post("/videos")
     def videos():  # noqa: ANN202 - Cloud Scheduler: links, failures, waiting videos, clips to delete
         if video_cloud.enabled():
-            video_cloud.tick()
+            video_cloud.tick(wait_s=90)
+            posts_status.credentials()
         return "", 204
 
     @app.post("/recap")

@@ -47,6 +47,7 @@ from zoneinfo import ZoneInfo
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
+from src.lib.direct import Later, MissingKey, Rejected  # noqa: E402,F401  (Rejected: refused, nothing was posted)
 from src.lib.post_rules import broken  # noqa: E402
 
 ET = ZoneInfo("America/New_York")
@@ -73,16 +74,16 @@ CHANNELS = {
     "linkedin": {"via": "postiz", "service": "linkedin-page", "account": "Reflex"},
     "x": {"via": "postiz", "service": "x", "account": "REFLEX"},
 }
+# channels the cloud can post itself (REFLEX_DIRECT_CHANNELS): the receipt holds the slot and
+# publish_due() posts it then; the others are handed to Buffer or Postiz ahead of time
+DIRECT = {"x", "linkedin"}
+DUE_LEAD = timedelta(minutes=3)
 YT_CATEGORIES = {"Education": "27", "People & Blogs": "22", "News & Politics": "25"}
 
 
 # None = GTM's outbox folder and data/gtm_buffer/ on this machine. In the cloud
 # bin/video_cloud.py puts its bucket + Supabase store here; the rules are the same.
 STORE = None
-
-
-class Rejected(Exception):
-    """Buffer or Postiz answered and refused: nothing was posted."""
 
 
 class Settings:
@@ -96,6 +97,9 @@ class Settings:
         self.spacing = timedelta(minutes=int(get("SPACING_MINUTES")))
         self.cleanup = timedelta(hours=float(get("CLEANUP_HOURS"))) if get("CLEANUP_HOURS") else None
         self.one_a_day = {c.strip() for c in get("ONE_A_DAY").split(",") if c.strip()}
+        self.direct = {c.strip() for c in str(raw.get("REFLEX_DIRECT_CHANNELS") or "").split(",") if c.strip()}
+        if self.direct - DIRECT:
+            raise RuntimeError(f"REFLEX_DIRECT_CHANNELS: only {sorted(DIRECT)}")
         self.slots = {c: self._slots(get("SLOTS_" + c.upper())) for c in self.channels}
         bad = [c for c in self.channels if c not in CHANNELS or not self.slots[c]]
         if bad:
@@ -110,6 +114,14 @@ class Settings:
             days = range(7) if day.lower() == "daily" else [DAYS.index(day.lower()[:3])]
             out += [(d, time.fromisoformat(at)) for d in days]
         return sorted(out)
+
+
+def via_of(ch: str, cfg: Settings) -> str:
+    return "direct" if ch in cfg.direct and STORE else CHANNELS[ch]["via"]
+
+
+def _who(r: dict, ch: str) -> str:
+    return {"x": "X", "linkedin": "LinkedIn"}[ch] if r["via"] == "direct" else r["via"].title()
 
 
 def settings() -> Settings:
@@ -601,10 +613,12 @@ def follow_up(backs: dict, receipts: dict, now: datetime) -> None:
         for ch, r in chans.items():
             due = datetime.fromisoformat(r["at"])
             if r["status"] == "creating":       # crashed between the receipt and Buffer's answer
-                r.update(status="unknown", error="stopped while sending to Buffer")
+                r.update(status="unknown", error=f"stopped while sending to {_who(r, ch)}")
                 _write("receipts.json", receipts)
-                alert(f"{ch}: check {r['via'].title()} for a video", f"{item_id}\nStopped while sending it. "
+                alert(f"{ch}: check {_who(r, ch)} for a video", f"{item_id}\nStopped while sending it. "
                       "It may be queued there; it will not be sent again.")
+            elif r["via"] == "direct":
+                continue                        # publish_due() has the answer itself
             elif now > due and (r["status"] == "scheduled" or (
                     r["status"] == "published" and not r["url"] and now < due + timedelta(days=1))):
                 try:
@@ -626,7 +640,7 @@ def follow_up(backs: dict, receipts: dict, now: datetime) -> None:
                     alert(f"{ch}: video still not published", f"{item_id}\nStatus: {p['status']}")
 
 
-def cancel_undone(backs: dict, items: list[dict], receipts: dict, now: datetime) -> None:
+def cancel_undone(backs: dict, items: list[dict], receipts: dict, now: datetime, cfg: Settings) -> None:
     """Approval undone, or the item changed: take the queued post out of Buffer."""
     by_id = {i["item_id"]: i for i in items}
     for item_id, chans in list(receipts["items"].items()):
@@ -637,9 +651,14 @@ def cancel_undone(backs: dict, items: list[dict], receipts: dict, now: datetime)
                     _drop(receipts, item_id, ch)
                     _log("refusal_cleared", item=item_id, channel=ch, undone=item is None)
                 continue
+            item = by_id.get(item_id)
+            if r["via"] == "direct" and r["status"] == "scheduled":     # only a plan: nothing to delete anywhere
+                if not item or problem(item, ch) or fingerprint(item, ch) != r["fingerprint"] or ch not in cfg.direct:
+                    _drop(receipts, item_id, ch)
+                    _log("cancelled", item=item_id, channel=ch, undone=item is None)
+                continue
             if r["status"] != "scheduled" or now > datetime.fromisoformat(r["at"]):
                 continue
-            item = by_id.get(item_id)
             if r.get("imported"):               # queued by the laptop before the switch to the cloud
                 if item and not problem(item, ch):      # GTM sent the video here: from now on as usual
                     del r["imported"]
@@ -682,7 +701,7 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
             alert("approved video can't be posted", item["item_id"] + "\n"
                   + "\n".join(f"{ch}: {p}" for ch, p in why.items()))
     for ch in cfg.channels:
-        via = CHANNELS[ch]["via"]
+        via = via_of(ch, cfg)
         for item in candidates(items, ch, receipts):
             if STORE and STORE.seconds_left() < 120:
                 _log("out_of_time", note="the rest go in on the next pass")
@@ -701,6 +720,15 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 if (item["item_id"], ch, "text") not in warned:
                     warned.add((item["item_id"], ch, "text"))
                     alert(f"{ch}: a video's text can't be used", f"{item['item_id']}\n{str(e)[:300]}")
+                continue
+            if via == "direct":                 # publish_due() uploads and posts it at its time
+                now = _now()
+                due = due_time(item, ch, cfg, {r["due"] for r in mine}, now)
+                receipts["items"].setdefault(item["item_id"], {})[ch] = {
+                    "via": via, "clip": item["media"]["clip"], "status": "scheduled", "post_id": None, "url": None,
+                    "at": due.replace(".000Z", "+00:00"), "due": due, "fingerprint": fingerprint(item, ch)}
+                _write("receipts.json", receipts)
+                _log("scheduled", item=item["item_id"], channel=ch, due=due, via=via)
                 continue
             try:
                 if via not in accounts:
@@ -737,9 +765,10 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 _log("wording_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
                 continue
             inp = post_input(ready, ch, target["id"], asset)
+            text = _text(ready, ch)
             inp.update(mode="customScheduled", dueAt=due)
             r = {"via": via, "clip": item["media"]["clip"], "status": "creating", "post_id": None, "url": None,
-                 "at": due.replace(".000Z", "+00:00"), "due": due, "fingerprint": mark}
+                 "at": due.replace(".000Z", "+00:00"), "due": due, "fingerprint": mark, "text": text}
             receipts["items"].setdefault(item["item_id"], {})[ch] = r
             _write("receipts.json", receipts)
             try:
@@ -764,16 +793,91 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 break
 
 
+def _text(item: dict, ch: str) -> str:
+    c = item["channels"][ch]
+    return "\n\n".join(c[k] for k in ("title", "text", "description") if c.get(k))
+
+
+def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict) -> None:
+    """Direct channels: upload and post what is due now. The receipt is saved as "creating"
+    before the post is made, so a crash or an unclear answer never leads to a second one."""
+    waiting = sorted((r["due"], item_id, ch) for item_id, c in receipts["items"].items() for ch, r in c.items()
+                     if r["via"] == "direct" and r["status"] == "scheduled"
+                     and datetime.fromisoformat(r["at"]) <= _now() + DUE_LEAD)
+    stop: set[str] = set()                      # a channel that says no to one is left alone until the next pass
+    for _, item_id, ch in waiting:
+        r = receipts["items"][item_id][ch]
+        if ch in stop:
+            continue
+        if STORE.seconds_left() < 150:
+            _log("out_of_time", note="the rest go out on the next pass")
+            return
+
+        if _now() > datetime.fromisoformat(r["at"]) + timedelta(hours=2):
+            # e.g. a login that had ended: late videos take new slots instead of going out all at once
+            alert(f"{ch}: a video missed its time", f"{item_id}\n{r.get('error') or 'no pass ran then'}\nIt gets the next free slot.")
+            _drop(receipts, item_id, ch)
+            _log("missed_slot", item=item_id, channel=ch, due=r["due"])
+            continue
+
+        def later(why: str) -> None:
+            problems.setdefault(item_id, {})[ch] = f"{why[:200]}; it will keep trying"
+            _log("post_delayed", item=item_id, channel=ch, error=why[:300])
+            stop.add(ch)
+            r["error"] = why[:300]
+            _write("receipts.json", receipts)
+
+        def current() -> dict | None:           # None: undone or changed meanwhile; the next pass drops it
+            item = next((i for i in load_feed() if i["item_id"] == item_id), None)
+            return item if item and not problem(item, ch) and fingerprint(item, ch) == r["fingerprint"] else None
+        item = current()
+        if not item:
+            continue
+        try:
+            text = _text(worded(item, ch, news_for(item, {}, ask=False) if cfg.ai_text and not item.get("final") else None,
+                                cfg, _now()), ch)
+            media = backs["direct"].upload(ch, STORE.clip_file(item), STORE.seconds_left() - 90)
+        except MissingKey as e:
+            later(f"{_who(r, ch)} can't be reached: {e}")
+            continue
+        except Exception as e:  # noqa: BLE001 - nothing is public yet
+            later(f"upload failed: {type(e).__name__}: {str(e)[:200]}")
+            continue
+        if not current():
+            _log("changed_before_sending", item=item_id, channel=ch)
+            continue
+        r.update(status="creating", text=text)
+        _write("receipts.json", receipts)
+        try:
+            pid, url = backs["direct"].platform(ch).post(text, media)
+            r.pop("error", None)
+            r.update(status="published", post_id=pid, url=url, at=_now().isoformat(timespec="seconds"))
+            _log("published", item=item_id, channel=ch, url=url, via="direct")
+        except Later as e:
+            r["status"] = "scheduled"
+            later(str(e))
+            continue
+        except Rejected as e:
+            r.update(status="failed", error=str(e)[:300])
+        except Exception as e:  # noqa: BLE001 - it may be out: never retry
+            r.update(status="unknown", error=f"{type(e).__name__}: {str(e)[:250]}")
+        _write("receipts.json", receipts)
+        if r["status"] != "published":
+            stop.add(ch)
+            alert(f"{ch}: {_who(r, ch)} refused a video" if r["status"] == "failed" else f"{ch}: check {_who(r, ch)} for a video",
+                  f"{item_id}\n{r['error']}\nNot retried.")
+
+
 LIMIT = "LimitReachedError"                     # Buffer's answer when a channel is full for the day
 
 
-def _stuck(r: dict) -> str:
+def _stuck(r: dict, ch: str) -> str:
     """A receipt that will not move by itself, in words for the owner."""
-    who, why = r["via"].title(), re.sub(r"\s+", " ", str(r.get("error") or "no reason given"))
+    who, why = _who(r, ch), re.sub(r"\s+", " ", str(r.get("error") or "no reason given"))
     said = re.search(r'"(?:message|msg|error)"\s*:\s*"([^"]+)"', why)
     why = (said[1] if said else why)[:200]
     if r["status"] == "unknown":
-        return f"check {who}: it may be queued there, so it is not sent again ({why})"
+        return f"check {who}: it may be {'posted' if r['via'] == 'direct' else 'queued'} there, so it is not sent again ({why})"
     if r["post_id"]:
         return f"failed while publishing, not posted again: {why}"
     return f"{who} refused it: {why}. Undo the approval, then approve the new text"
@@ -832,15 +936,17 @@ def _sync(backs: dict, warned, cfg: Settings) -> None:
         _drop(receipts, item_id, ch)            # refused for that day only
     follow_up(backs, receipts, _now())
     items = load_feed()
-    cancel_undone(backs, items, receipts, _now())
+    cancel_undone(backs, items, receipts, _now(), cfg)
     problems: dict = {}
     try:
         queue_new(backs, items, receipts, _now(), warned, cfg, problems)
+        if STORE:
+            publish_due(backs, receipts, cfg, problems)
     finally:                                    # rebuilt on every pass: solved ones drop out
         for i in items:
             for ch, r in receipts["items"].get(i["item_id"], {}).items():
                 if r["status"] in ("failed", "unknown") and ch not in (i.get("held") or {}):
-                    problems.setdefault(i["item_id"], {})[ch] = _stuck(r)
+                    problems.setdefault(i["item_id"], {})[ch] = _stuck(r, ch)
         data = {"schema": "soljet.gtm_problems/v1", "at": _now().isoformat(timespec="seconds"), "items": problems}
         if STORE:
             STORE.problems = data
@@ -877,7 +983,8 @@ def backends() -> dict:
     env = _env()
     if not env.get("BUFFER_KEY"):
         raise RuntimeError("BUFFER_KEY is not set")
-    return {"buffer": Buffer(env["BUFFER_KEY"]), "postiz": Postiz(env)}
+    from src.lib.direct import Direct
+    return {"buffer": Buffer(env["BUFFER_KEY"]), "postiz": Postiz(env), "direct": Direct()}
 
 
 def switch(on: bool) -> None:
@@ -894,7 +1001,7 @@ def switch(on: bool) -> None:
 
 def check() -> None:
     cfg, backs = settings(), backends()
-    chans = {via: b.channels(b.org()) for via, b in backs.items()}
+    chans = {via: b.channels(b.org()) for via, b in backs.items() if via != "direct"}
     for ch in cfg.channels:
         via = CHANNELS[ch]["via"]
         hit = find_channel(chans[via], ch)

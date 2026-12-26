@@ -223,6 +223,8 @@ def _pass(end: float):
                 publish_status("receipts.json", {"schema": "soljet.gtm_receipts/v1", "items": store.saved})
                 if store.problems is not None:
                     publish_status("problems.json", store.problems)
+                from bin import posts_status
+                posts_status.videos(store.saved)
             return before
     finally:
         lock.close()
@@ -272,9 +274,14 @@ def handle(raw: dict) -> bool:
     return True
 
 
-def tick() -> None:
+def tick(wait_s: float = 0) -> None:
+    """wait_s: for the scheduled pass, which posts what is due now: when another pass is
+    running, try again until then instead of leaving it for the next half hour."""
+    end = time.monotonic() + wait_s
     try:
-        g._log("video_pass", result=run())
+        while (result := run()) == "busy" and time.monotonic() < end:
+            time.sleep(15)
+        g._log("video_pass", result=result)
     except Exception as e:  # noqa: BLE001 - the next pass picks it up
         g._log("video_pass_failed", error=f"{type(e).__name__}: {str(e)[:300]}")
 
