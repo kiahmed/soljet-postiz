@@ -245,30 +245,6 @@ def test_unreadable_feed_cancels_nothing(e):
     assert not e.buf.deleted and e.receipt()
 
 
-def test_watch_only_acts_when_on_and_when_the_feed_changed(e, monkeypatch):
-    syncs, naps = [], []
-    monkeypatch.setattr(g, "backends", dict)
-    asked = []
-    monkeypatch.setattr(g, "_reflex_db", lambda: type("D", (), {"posted_since": lambda self, d: asked.append(d) or {}})())
-    monkeypatch.setattr(g, "settings", dict)
-    monkeypatch.setattr(g, "sync", lambda b, w, c: syncs.append(1))
-
-    def nap(_):
-        naps.append(len(syncs))
-        if len(naps) == 2:
-            g.STATE_DIR.mkdir(parents=True)
-            (g.STATE_DIR / "enabled").touch()
-        if len(naps) == 5:
-            e.feed(item(e.out, 1))
-            g.os.utime(g.FEED, (1, 1))
-        if len(naps) == 7:
-            raise KeyboardInterrupt
-    monkeypatch.setattr(g.clock, "sleep", nap)
-    with pytest.raises(KeyboardInterrupt):
-        g.watch()
-    assert naps == [0, 0, 1, 1, 1, 2, 2] and asked == [3]
-
-
 def test_problems(e):
     good = item(e.out, 1)
     assert not any(g.problem(good, c) for c in g.CHANNELS)
@@ -374,31 +350,6 @@ def test_approved_text_is_posted_word_for_word(e):
     assert [c["text"] for c in e.buf.created] == ["Exactly this. #Reflex"]
 
 
-def test_drafts_show_the_board_what_will_post(e, monkeypatch):
-    def manifest(n, status, facts):
-        (e.out / f"m{n}").mkdir()
-        (e.out / f"m{n}" / "clip.mp4").write_bytes(b"x")
-        (e.out / f"m{n}" / "manifest.json").write_text(json.dumps({
-            "item_id": f"reflex:signal:m{n}", "status": status, "facts": facts,
-            "media": [{"path": "clip.mp4", "role": "clip"}],
-            "channels": item(e.out, n)["channels"]}))
-    good = {**FACTS, "day": "2026-12-23", "headline": "News number 1"}
-    manifest(1, "needs_review", good)
-    manifest(2, "approved", good)
-    manifest(3, "needs_review", {"day": "2026-12-23", "headline": "no figures"})
-    cfg = g.Settings({**RAW, "GTM_VIDEO_CHANNELS": "tiktok,x"})
-    g.write_drafts(cfg, {})
-    d = g._read("drafts.json", {})["items"]
-    assert set(d) == {"reflex:signal:m1", "reflex:signal:m3"} and set(d["reflex:signal:m3"]["errors"]) == {"tiktok", "x"}
-    e.feed({**signal(e, suffix=""), "item_id": "reflex:signal:m1", "facts": good})
-    e.cfg = cfg
-    e.sync()
-    assert e.buf.created[0]["text"] == d["reflex:signal:m1"]["channels"]["tiktok"]["text"]
-    monkeypatch.setattr(g, "_now", lambda: WED + timedelta(minutes=5))
-    g.write_drafts(cfg, {})
-    assert g._read("drafts.json", {})["items"] == d            # unchanged text keeps its time
-
-
 def test_linkedin_and_x_go_through_postiz(e):
     e.cfg = g.Settings({**RAW, "GTM_VIDEO_CHANNELS": "linkedin,x"})
     e.feed(item(e.out, 1))
@@ -458,17 +409,6 @@ def test_x_post_has_no_link_reply_when_switched_off():
     assert rp.with_cta(NS(raw=raw, id="reflex", parent_id=None), "X", "Body #Reflex") == ["Body #Reflex\nSign-up link in bio"]
     assert "https://" in rp.with_cta(NS(raw=raw, id="reflex", parent_id=None), "LINKEDIN", "Body")[0]
     assert len(rp.with_cta(NS(raw={**raw, "REFLEX_X_LINK_REPLY": "true"}, id="reflex", parent_id=None), "X", "Body")) == 2
-
-
-def test_posted_signals_file(e):
-    t = datetime(2026, 12, 23, 14, 3, tzinfo=g.timezone.utc)
-    g.write_signals({"b": t, "a": t})
-    f = g.STATE_DIR / "posted_signals.json"
-    assert json.loads(f.read_text()) == {"schema": "soljet.posted_signals/v1", "items": {
-        "a": {"posted_at": "2026-12-23T14:03:00+00:00"}, "b": {"posted_at": "2026-12-23T14:03:00+00:00"}}}
-    before = f.stat().st_mtime_ns
-    g.write_signals({"a": t, "b": t})
-    assert f.stat().st_mtime_ns == before
 
 
 def test_an_intro_never_says_today(e):

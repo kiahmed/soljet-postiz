@@ -1,33 +1,27 @@
 #!/usr/bin/env python3
-"""Schedule the GTM platform's approved Reflex videos.
+"""Schedule the GTM platform's approved Reflex videos. Runs in the cloud: bin/video_cloud.py
+(Cloud Run reflex-poster) sets STORE and calls sync(); bin/drafts.py uses the same text
+functions for the drafts on GTM's board. Nothing on the laptop posts or drafts videos.
 
-TikTok, Instagram Reels and YouTube Shorts go through Buffer; LinkedIn and X go
-through Postiz. When the owner approves a video, GTM rewrites feed.json;
-watch() (a thread in the always-on ops/scheduler/trigger.py) sees the change,
-uploads the clip and hands it over with a posting time; Buffer or Postiz holds
-it and posts it. Undoing or changing an approval deletes the queued post again.
+TikTok, Instagram Reels and YouTube Shorts go through Buffer; LinkedIn and X go direct
+(REFLEX_DIRECT_CHANNELS) or through Postiz. Undoing or changing an approval deletes the
+queued post again.
 
 Posting time (GTM_VIDEO_* in products/facades/reflex_tier.config):
   live  today's signal, or an intro: right after the approval, videos
         GTM_VIDEO_SPACING_MINUTES apart
   past  a signal or recap from an earlier day: its channel's next free slot,
         and its text says it is past performance
-The text is src/lib/reflex_text.py's. drafts.json holds it for every video waiting
-for review; GTM's board shows it and sends it back as `final` with the approval.
-
-A clip is deleted from GTM's outbox GTM_VIDEO_CLEANUP_HOURS after it is
-published on every channel in GTM_VIDEO_CHANNELS.
+The text is src/lib/reflex_text.py's; the text the owner approved comes back as `final`.
 
 Never posts twice: the receipt is written BEFORE the post is created, and an
-unknown outcome (timeout, crash) is reported by email, not retried.
+unknown outcome (timeout, crash) is reported, not retried.
 
-Files, all in data/gtm_buffer/: receipts.json and posted_signals.json (GTM reads
-both; the second tells it which signals to make a live clip for), news_text.json
-(headline line and hashtags from OpenRouter), enabled (the on/off switch). Make targets: gtm-buffer-check / -preview / -up / -status / -down.
+Without STORE the state is files in data/gtm_buffer/ (the tests use that).
+`make gtm-buffer-check` shows which accounts are connected.
 """
 from __future__ import annotations
 
-import argparse
 import base64
 import fcntl
 import hashlib
@@ -36,8 +30,6 @@ import json
 import os
 import re
 import sys
-import threading
-import time as clock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -60,9 +52,6 @@ MIN_LEAD = timedelta(minutes=10)      # never aim at a slot closer than this
 LIVE_LEAD = timedelta(minutes=2)      # same, for a live video
 MAX_QUEUED = 10                       # Buffer free plan, per channel
 LIVE_ROOM = 2                         # of those, kept free for live videos
-WATCH_S = 10                          # how often the feed file's timestamp is looked at
-SIGNALS_S = 60                        # how often posted_signals.json is brought up to date
-REFRESH_S = 1800                      # links, failures, newly connected accounts, retries
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 # feed channel -> who posts it, the service there, and the account it must be
@@ -386,15 +375,6 @@ def _reflex_db():
     return ReflexPostsDB(_env().get("REFLEX_POSTER_DEDUPE_DB_URL"))
 
 
-def write_signals(posted: dict[str, datetime]) -> None:
-    """posted_signals.json for GTM; rewritten only when something changed."""
-    data = {"schema": "soljet.posted_signals/v1",
-            "items": {i: {"posted_at": t.isoformat()} for i, t in sorted(posted.items())}}
-    if data != _read("posted_signals.json", {}):
-        _write("posted_signals.json", data)
-        _log("posted_signals", count=len(posted))
-
-
 def is_past(item: dict, now: datetime) -> bool:
     """About an earlier day. Intros are about no day at all, so never past."""
     if item["item_id"].startswith("reflex:intro:"):
@@ -446,9 +426,6 @@ def post_input(item: dict, ch: str, channel_id: str, asset) -> dict:
 
 
 # ------------------------------------------------------------- headline wording
-_NEWS_LOCK = threading.Lock()
-
-
 def facts(item: dict) -> dict:
     """The signal's record: in the feed entry, or (older entries) in GTM's manifest."""
     if item.get("facts") or STORE:
@@ -457,7 +434,7 @@ def facts(item: dict) -> dict:
     return json.loads(p.read_text(encoding="utf-8")).get("facts") or {} if p.exists() else {}
 
 
-def news_for(item: dict, seen: dict, ask: bool = True) -> dict | None:
+def news_for(item: dict, seen: dict) -> dict | None:
     """{"line", "tags"} for the item's headline: one question per headline, kept in
     news_text.json. `seen` lasts one sync: once every model has failed, the other
     videos in it keep GTM's wording instead of waiting again."""
@@ -466,7 +443,7 @@ def news_for(item: dict, seen: dict, ask: bool = True) -> dict | None:
         if not head:
             return None
         saved = _read("news_text.json", {})
-        if head in saved or seen.get("failed") or not ask:
+        if head in saved or seen.get("failed"):
             return saved.get(head)
         from src.lib import news_text
         key = _env().get("OPENROUTER_API_KEY")
@@ -474,8 +451,7 @@ def news_for(item: dict, seen: dict, ask: bool = True) -> dict | None:
             os.environ.setdefault("OPENROUTER_API_KEY", key)
         news = news_text.describe(head, budget_s=STORE.seconds_left() - 60 if STORE else None)
         if news:
-            with _NEWS_LOCK:                    # the drafts thread writes here too
-                _write("news_text.json", {**_read("news_text.json", {}), head: news})
+            _write("news_text.json", {**saved, head: news})
         else:
             seen["failed"] = True
         return news
@@ -551,59 +527,6 @@ def worded(item: dict, ch: str, news: dict | None, cfg: Settings, now: datetime)
     if why:
         raise RuntimeError(why)
     return new
-
-
-# ---------------------------------------------------------------------- drafts
-DRAFTS_S = 60
-
-
-def write_drafts(cfg: Settings, failed: dict) -> None:
-    """drafts.json: the exact text of every video waiting for review, for GTM's board.
-    `failed`: headlines no model answered for, and when to ask again."""
-    old, new = _read("drafts.json", {}).get("items", {}), {}
-    now = _now()
-    for p in sorted(FEED.parent.glob("*/manifest.json")):
-        j = json.loads(p.read_text(encoding="utf-8"))
-        if j.get("status") != "needs_review":
-            continue
-        f = j.get("facts") or {}
-        item = {"item_id": j["item_id"], "day": f.get("day"), "facts": f, "channels": j["channels"],
-                "ai_generated": False, "media": {m["role"]: str(p.parent / m["path"]) for m in j.get("media") or []}}
-        head = " ".join(str(f.get("headline") or "").split())
-        ask = cfg.ai_text and clock.monotonic() > failed.get(head, 0)
-        news = news_for(item, {}, ask=ask) if head else None
-        if head and ask and not news:
-            failed[head] = clock.monotonic() + 3600
-        chans, errors = {}, {}
-        for ch in cfg.channels:
-            if ch not in item["channels"]:
-                continue
-            try:
-                c = worded(item, ch, news, cfg, now)["channels"][ch]
-                chans[ch] = {k: c[k] for k in ("title", "text", "description") if k in c}
-            except Exception as e:  # noqa: BLE001 - shown on the board
-                errors[ch] = f"{type(e).__name__}: {str(e)[:200]}"
-        draft = {"channels": chans, **({"errors": errors} if errors else {})}
-        was = old.get(j["item_id"]) or {}
-        same = {k: v for k, v in was.items() if k != "at"} == draft
-        new[j["item_id"]] = was if same else {"at": now.isoformat(timespec="seconds"), **draft}
-        if not same:                            # one at a time: a model can take minutes
-            _write("drafts.json", {"schema": "soljet.gtm_drafts/v1", "items": {**old, **new}})
-    if new != _read("drafts.json", {}).get("items", {}):
-        _write("drafts.json", {"schema": "soljet.gtm_drafts/v1", "items": new})
-        _log("drafts", count=len(new))
-
-
-def watch_drafts() -> None:
-    """Runs forever inside trigger.py, on its own thread: waiting for a model never holds up a post."""
-    failed: dict = {}
-    while True:
-        try:
-            if FEED.exists():                   # also when the cloud does the posting: the board is here
-                write_drafts(settings(), failed)
-        except Exception as e:  # noqa: BLE001
-            _log("drafts_failed", error=f"{type(e).__name__}: {str(e)[:300]}")
-        clock.sleep(DRAFTS_S)
 
 
 # ------------------------------------------------------------------------ sync
@@ -954,29 +877,6 @@ def _sync(backs: dict, warned, cfg: Settings) -> None:
     clean_up(receipts, _now(), cfg)
 
 
-def watch() -> None:
-    """Runs forever inside trigger.py. Looks at the feed's timestamp; syncs when it changed."""
-    seen, last, warned, asked = None, 0.0, set(), None
-    while True:
-        try:
-            if (STATE_DIR / "enabled").exists() and (asked is None or clock.monotonic() - asked > SIGNALS_S):
-                asked = clock.monotonic()
-                write_signals(_reflex_db().posted_since(3))
-        except Exception as e:  # noqa: BLE001 - next minute again
-            _log("signals_failed", error=f"{type(e).__name__}: {str(e)[:200]}")
-        try:
-            if (STATE_DIR / "enabled").exists() and FEED.exists():
-                stamp = FEED.stat().st_mtime_ns
-                if stamp != seen or clock.monotonic() - last > REFRESH_S:
-                    seen, last = stamp, clock.monotonic()
-                    sync(backends(), warned, settings())
-            else:
-                seen = None                     # switched back on: look at everything again
-        except Exception as e:  # noqa: BLE001 - must never take trigger.py down
-            _log("sync_failed", error=f"{type(e).__name__}: {str(e)[:300]}")
-        clock.sleep(WATCH_S)
-
-
 # ------------------------------------------------------------------------- CLI
 def backends() -> dict:
     env = _env()
@@ -984,18 +884,6 @@ def backends() -> dict:
         raise RuntimeError("BUFFER_KEY is not set")
     from src.lib.direct import Direct
     return {"buffer": Buffer(env["BUFFER_KEY"]), "postiz": Postiz(env), "direct": Direct()}
-
-
-def switch(on: bool) -> None:
-    flag = STATE_DIR / "enabled"
-    if on:
-        check()
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        flag.touch()
-        print("ON: approved videos are scheduled within seconds")
-    else:
-        flag.unlink(missing_ok=True)
-        print("OFF: nothing new is scheduled. Videos already queued in Buffer or Postiz will still post.")
 
 
 def check() -> None:
@@ -1007,41 +895,5 @@ def check() -> None:
         print(f"{ch:16} {via:7} {'connected: ' + hit['name'] if hit else 'NOT connected'}")
 
 
-def preview() -> None:
-    cfg, items, receipts, now = settings(), load_feed(), _read("receipts.json", {"items": {}}), _now()
-    print(f"{len(items)} approved item(s) in GTM's feed")
-    for ch in cfg.channels:
-        taken = {c[ch]["due"] for c in receipts["items"].values() if ch in c}
-        print(f"\n== {ch}: next free slot {next_slot(cfg.slots[ch], taken, now)}")
-        for i in candidates(items, ch, receipts):
-            due = due_time(i, ch, cfg, taken, now)
-            taken.add(due)
-            # a headline line not written yet is left out here
-            i = worded(i, ch, news_for(i, {}, ask=False) if cfg.ai_text else None, cfg, now)
-            print(due, i["item_id"], json.dumps(post_input(i, ch, "<channel>", "<clip>"), indent=1, ensure_ascii=False))
-        for i in items:
-            why = problem(i, ch)
-            if why and ch not in receipts["items"].get(i["item_id"], {}):
-                print(f"   skipped {i['item_id']}: {why}")
-
-
-def status() -> None:
-    print("ON" if (STATE_DIR / "enabled").exists() else "OFF")
-    for item_id, chans in _read("receipts.json", {"items": {}})["items"].items():
-        for ch, r in chans.items():
-            at = datetime.fromisoformat(r["at"]).astimezone(ET).strftime("%a %b %d %H:%M ET")
-            print(f"{at}  {ch:16} {r['status']:10} {item_id}  {r['url'] or r.get('error') or ''}")
-
-
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    g = ap.add_mutually_exclusive_group(required=True)
-    todo = {"check": check, "preview": preview, "status": status,
-            "on": lambda: switch(True), "off": lambda: switch(False)}
-    for a in todo:
-        g.add_argument(f"--{a}", action="store_const", dest="do", const=todo[a])
-    ap.parse_args().do()
-
-
 if __name__ == "__main__":
-    main()
+    check()

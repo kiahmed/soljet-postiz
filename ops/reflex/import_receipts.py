@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """One-off, for the switch of GTM's videos from the laptop to Cloud Run: copy the
 laptop's receipts into poster_dedupe, so nothing that is posted or queued goes out
-again. Run it with the laptop poster off (make gtm-buffer-down), before GTM's
-`make cloud-sync`. Receipts the database already has are never overwritten.
+again. Done 2026-12-24; the laptop poster no longer exists. Receipts the database already has are never overwritten.
 
     python3 ops/reflex/import_receipts.py            what it would copy
     python3 ops/reflex/import_receipts.py --apply
@@ -35,8 +34,6 @@ def rows(receipts: dict, bucket: str) -> list[tuple[str, dict]]:
 
 
 def main(apply: bool) -> None:
-    if (g.STATE_DIR / "enabled").exists():
-        sys.exit("The laptop poster is still on: make gtm-buffer-down first.")
     with open(g.STATE_DIR / ".lock", "w") as lock:      # waits for a pass that is still running
         fcntl.flock(lock, fcntl.LOCK_EX)
         now, failed = datetime.now(timezone.utc).isoformat(timespec="microseconds"), 0

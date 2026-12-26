@@ -139,15 +139,6 @@ def main():
     sys.path.insert(0, HERE)
     import watchdog
     threading.Thread(target=watchdog.loop, name="watchdog", daemon=True).start()
-    # GTM's approved videos -> Buffer, when its feed file changes. Off until
-    # `make gtm-buffer-up`.
-    try:
-        sys.path.insert(0, REPO)
-        from bin import gtm_buffer_poster
-        threading.Thread(target=gtm_buffer_poster.watch, name="gtm-buffer", daemon=True).start()
-        threading.Thread(target=gtm_buffer_poster.watch_drafts, name="gtm-drafts", daemon=True).start()
-    except Exception as e:  # noqa: BLE001 - never stop the scheduled posts or the watchdog
-        sys.stderr.write(f"[trigger] gtm-buffer not started: {type(e).__name__}: {e}\n")
     port = int(os.environ.get("SCHEDULER_TRIGGER_PORT", "8090"))
     srv = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     sys.stderr.write(f"[trigger] listening on :{port}  (repo={REPO})\n")

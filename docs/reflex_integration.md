@@ -151,4 +151,5 @@ make reflex-event EVENT='{"post_id":5}' MODE=now  # publish + posted=true
   one $0.015). They end with "Sign-up link in bio". `REFLEX_X_LINK_REPLY="true"` brings the reply back.
 - `bin/gtm_buffer_poster.py` schedules the GTM platform's approved videos: TikTok, Instagram and YouTube
   through Buffer, LinkedIn and X through Postiz. Timing, slots and cleanup: `GTM_VIDEO_*` in
-  `products/facades/reflex_tier.config`. Commands: `make gtm-buffer-check|preview|up|status|down`.
+  `products/facades/reflex_tier.config`. Runs in the cloud only (Cloud Run `reflex-poster`);
+  `make gtm-buffer-check` shows the connected accounts.
