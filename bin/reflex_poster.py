@@ -681,7 +681,10 @@ def _publish(tier, iids: list[str], *, source_id: str, png: bytes | None, alt: s
                                     "post_id": pid})
             _log("posted", event_id=event_id, channel=lbl, mode=mode, post_id=pid)
         except Exception as e:  # noqa: BLE001
-            posted_channels.append({"channel": lbl, "state": "ERROR", "error": str(e)[:300]})
+            # beside a direct channel: only a clear no (4xx) may release the key for a re-run
+            code = getattr(getattr(e, "response", None), "status_code", None) or 0
+            maybe = direct_iids and not 400 <= code < 500
+            posted_channels.append({"channel": lbl, "state": "UNKNOWN" if maybe else "ERROR", "error": str(e)[:300]})
             _log("post_failed", event_id=event_id, channel=lbl, error=str(e)[:300])
 
     # UNKNOWN may be out, so it counts as posted: never sent again

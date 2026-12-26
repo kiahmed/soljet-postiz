@@ -307,7 +307,7 @@ def img(monkeypatch, tmp_path):
 
     class P:
         made, posts, noted, err = 0, [], [], None
-        keys, broken, up_err = set(), False, None
+        keys, broken, up_err, postiz_err, tried = set(), False, None, None, 0
 
         def claim(self, k, meta):
             if self.broken:
@@ -326,7 +326,11 @@ def img(monkeypatch, tmp_path):
                 raise self.err
             self.posts.append((self.ch, text, media, alt, reply_to))
             return "9", "https://u/9"
-        def create_post(self, **kw): self.posts.append(("postiz", kw["integration_ids"][0])); return [{"postId": "z"}]
+        def create_post(self, **kw):
+            if self.postiz_err:
+                self.tried += 1
+                raise self.postiz_err
+            self.posts.append(("postiz", kw["integration_ids"][0])); return [{"postId": "z"}]
     p = P()
     p.posts, p.noted, p.keys, p.mails = [], [], set(), []
     monkeypatch.setattr(g, "alert", lambda s, b: p.mails.append(s))
@@ -378,6 +382,18 @@ def test_a_certain_failure_may_be_tried_again(img, err, up_err):
     assert img.run("x,linkedin")["status"] == "error" and img.noted == [("X", "failed"), ("LinkedIn", "failed")]
     img.err = img.up_err = None
     assert img.run("x,linkedin")["status"] == "posted"
+
+
+def test_a_lost_postiz_answer_beside_a_direct_channel_is_not_repeated(img):
+    img.err, img.postiz_err = d.Rejected("no"), TimeoutError("t")
+    assert img.run("x")["status"] == "posted" and img.run("x")["status"] == "duplicate" and img.tried == 1
+
+
+def test_a_clear_no_from_postiz_and_x_may_be_tried_again(img):
+    img.err, img.postiz_err = d.Rejected("no"), d.requests.HTTPError("400", response=R(400))
+    assert img.run("x")["status"] == "error"
+    img.err = img.postiz_err = None
+    assert img.run("x")["status"] == "posted"
 
 
 def test_a_crash_while_posting_an_image_is_not_repeated(img):
