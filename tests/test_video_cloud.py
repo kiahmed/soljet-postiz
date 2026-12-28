@@ -2,7 +2,7 @@
 import base64
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -254,3 +254,30 @@ def test_switch_from_the_laptop_keeps_what_is_queued(w):
     assert got["post_id"] == "laptop" and "imported" not in got and got["clip"] == URI
     v.handle(msg(event="video_withdrawn", at="2026-12-23T15:05:00Z"))
     assert w.buf.deleted == ["laptop"]                         # and undoing it works as usual
+
+
+def test_held_channels_are_released_by_undo_and_approve_without_posting_the_others_again(w, monkeypatch):
+    monkeypatch.setattr(g, "settings", lambda: g.Settings({**RAW, "GTM_VIDEO_CHANNELS": "tiktok,x"}))
+
+    def send(at, held=False, event="video_approved"):
+        m = msg(at=at, event=event)
+        if event == "video_approved":
+            body = json.loads(base64.b64decode(m["message"]["data"]))
+            ch = body["item"]["channels"]
+            ch["x"] = {"text": "x text", "issues": []}
+            if held:
+                del ch["tiktok"]
+                body["item"]["held"] = {"tiktok": "On hold"}
+            m["message"]["data"] = base64.b64encode(json.dumps(body).encode()).decode()
+        assert v.handle(m)
+    send("2026-12-23T15:00:00Z", held=True)
+    assert [c["text"][:6] for c in w.buf.created] == ["x text"] and not w.receipt()
+    assert w.status["status/problems.json"]["items"] == {}
+    w.now += timedelta(days=2)
+    w.buf.state.update(status="sent", externalLink="https://x.com/1", sentAt="2026-12-24T15:00:00Z")
+    v.tick()
+    w.buf.state.update(status="scheduled", externalLink=None, sentAt=None)
+    send("2026-12-26T15:00:00Z", event="video_withdrawn")
+    send("2026-12-26T15:00:05Z")
+    assert len(w.buf.created) == 2 and w.receipt()["status"] == "scheduled" and not w.buf.deleted
+    assert w.rows["video:reflex:clip:1"][1]["receipts"]["x"]["url"] == "https://x.com/1"
