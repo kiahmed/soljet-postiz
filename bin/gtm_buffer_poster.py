@@ -775,7 +775,7 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 make_room(backs, receipts, ch, moves)
             except Exception as e:  # noqa: BLE001
                 no_room(e)
-                continue
+                break                           # Buffer may have moved it all the same: read the times again first
             inp = post_input(ready, ch, target["id"], asset)
             text = _text(ready, ch)
             inp.update(mode="customScheduled", dueAt=due)

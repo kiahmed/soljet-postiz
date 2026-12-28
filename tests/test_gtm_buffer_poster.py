@@ -654,14 +654,31 @@ def test_a_post_deleted_by_hand_does_not_block_the_channel(e, monkeypatch):
     assert len(e.buf.created) == 4 and e.receipt(1)["status"] == "scheduled" and e.due()[3] != second
 
 
-def test_no_room_is_mailed_once_and_the_others_still_go(e):
+@pytest.mark.parametrize("lost", [1, 2])
+def test_a_move_whose_answer_is_lost_never_leaves_two_at_one_time(e, monkeypatch, lost):
     queue_of(e, 3)
     e.feed(*g.load_feed(), item(e.out, 4, at="2026-12-23T01:00:00+00:00"))
-    e.buf.raise_move = RuntimeError("down")
+    move, create, n = e.buf.move, e.buf.create, []
+
+    def moved_but_no_answer(pid, due):
+        move(pid, due)
+        n.append(pid)
+        if len(n) == lost:
+            raise TimeoutError("lost")
+
+    def created(inp):
+        pid = create(inp)
+        e.buf.posts[pid] = {"status": "scheduled", "dueAt": inp["dueAt"], "externalLink": None, "sentAt": None, "error": None}
+        return pid
+    monkeypatch.setattr(e.buf, "move", moved_but_no_answer)
+    monkeypatch.setattr(e.buf, "create", created)
+    e.sync()
+    assert len(e.buf.created) == 3              # nothing new before the times are read again
     e.sync()
     e.sync()
+    dues = [p["dueAt"] for i, p in e.buf.posts.items() if i not in e.buf.deleted]
+    assert len(dues) == len(set(dues)) == 4 and e.receipt(1)["due"] == min(dues)
     assert e.mails.count("tiktok: a failed video can't be queued again yet") == 1
-    assert e.receipt(4)["status"] == "scheduled" and not e.receipt(1)
 
 
 def test_deleted_in_buffer_but_not_noted_is_picked_up(e, monkeypatch):
