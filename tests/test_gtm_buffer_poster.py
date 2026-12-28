@@ -466,6 +466,62 @@ def test_daily_limit_waits_instead_of_losing_the_video(e):
     assert e.receipt()["status"] == "scheduled"
 
 
+FULL = "This post would go over this channel's daily posting limit, so it wasn't published."
+
+
+@pytest.mark.parametrize("already_failed", [False, True])
+def test_a_post_buffer_had_no_room_for_goes_next_and_the_others_follow(e, already_failed):
+    e.buf.services.append(("youtube", "Reflex Trades"))
+    e.cfg = g.Settings({**RAW, "GTM_VIDEO_CHANNELS": "youtube_shorts", "GTM_VIDEO_ONE_A_DAY": "youtube_shorts",
+                        "GTM_VIDEO_SLOTS_YOUTUBE_SHORTS": "daily 09:00"})
+    first, newer = signal(e, 1, day="2026-12-11"), signal(e, 2, day="2026-12-22", at="2026-12-23T14:00:00+00:00")
+    e.now = WED.replace(hour=8, minute=0)
+    e.feed(first)
+    e.sync()
+    e.feed(first, newer)
+    e.now = WED.replace(hour=9, minute=30)
+    e.buf.state.update(status="error", error={"message": FULL})
+    if already_failed:                          # noted as failed by the version before this rule
+        data = g._read("receipts.json", {})
+        for r in (c["youtube_shorts"] for c in data["items"].values()):
+            r.update(status="failed", error=FULL)
+        g._write("receipts.json", data)
+    e.buf.raise_create = g.Rejected("LimitReachedError: the maximum number of posts (0)")
+    e.sync()
+    e.sync()                                    # Buffer stays full until the night
+    assert e.buf.deleted == ["p1"] and not e.mails
+    e.now, e.buf.raise_create = WED.replace(hour=23, minute=0), None
+    e.sync()
+    assert number(e.buf.created[-1]) == "1" and e.due()[-1] == "2026-12-24T14:00:00.000Z"
+    e.now = WED.replace(day=24, hour=9, minute=30)
+    e.buf.state.update(status="sent", error=None, externalLink="u", sentAt="2026-12-24T14:01:00+00:00")
+    e.sync()
+    assert number(e.buf.created[-1]) == "2" and e.due()[-1] == "2026-12-25T14:00:00.000Z"
+
+
+def test_a_failed_post_that_cannot_be_deleted_is_not_queued_again_until_it_is(e):
+    e.feed(item(e.out, 1))
+    e.sync()
+    e.now += g.timedelta(days=5)
+    e.buf.state.update(status="error", error={"message": FULL})
+    e.buf.raise_delete = RuntimeError("down")
+    e.sync()
+    assert len(e.buf.created) == 1 and e.receipt()["post_id"] == "p1"
+    e.buf.raise_delete = None
+    e.sync()
+    assert e.buf.deleted == ["p1"] and len(e.buf.created) == 2 and e.receipt()["post_id"] == "p2"
+
+
+def test_any_other_failure_is_still_reported_and_not_repeated(e):
+    e.feed(item(e.out, 1))
+    e.sync()
+    e.now += g.timedelta(days=5)
+    e.buf.state.update(status="error", error={"message": "video too long"})
+    e.sync()
+    e.sync()
+    assert e.receipt()["status"] == "failed" and len(e.buf.created) == 1 and len(e.mails) == 1 and not e.buf.deleted
+
+
 def test_intro_links_say_where_they_came_from(e):
     i = {**item(e.out, 1), "item_id": "reflex:intro:why_reflex", "day": "2026-12-23"}
     i["channels"]["linkedin"]["text"] = "Why Reflex."

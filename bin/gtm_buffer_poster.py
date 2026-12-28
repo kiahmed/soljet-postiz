@@ -539,10 +539,11 @@ def worded(item: dict, ch: str, news: dict | None, cfg: Settings, now: datetime)
 
 
 # ------------------------------------------------------------------------ sync
-def follow_up(backs: dict, receipts: dict, now: datetime) -> None:
-    """After its slot, turn a 'scheduled' receipt into published (with the link) or failed."""
-    for item_id, chans in receipts["items"].items():
-        for ch, r in chans.items():
+def follow_up(backs: dict, receipts: dict, now: datetime, warned) -> None:
+    """After its slot, turn a 'scheduled' receipt into published (with the link) or failed.
+    One that failed only because Buffer was full for the day goes back in line, ahead of the others."""
+    for item_id, chans in list(receipts["items"].items()):
+        for ch, r in list(chans.items()):
             due = datetime.fromisoformat(r["at"])
             if r["status"] == "creating":       # crashed between the receipt and Buffer's answer
                 r.update(status="unknown", error=f"stopped while sending to {_who(r, ch)}")
@@ -551,7 +552,7 @@ def follow_up(backs: dict, receipts: dict, now: datetime) -> None:
                       "It may be queued there; it will not be sent again.")
             elif r["via"] == "direct":
                 continue                        # publish_due() has the answer itself
-            elif now > due and (r["status"] == "scheduled" or (
+            elif now > due and (r["status"] == "scheduled" or _full(r) or (
                     r["status"] == "published" and not r["url"] and now < due + timedelta(days=1))):
                 try:
                     p = backs[r["via"]].post(r["post_id"])
@@ -562,6 +563,15 @@ def follow_up(backs: dict, receipts: dict, now: datetime) -> None:
                     r.update(status="published", url=p["externalLink"], at=p["sentAt"] or r["at"])
                     _write("receipts.json", receipts)
                     _log("published", item=item_id, channel=ch, url=r["url"])
+                elif p["status"] == "error" and _full({**r, "status": "failed", "error": (p["error"] or {}).get("message")}):
+                    try:                        # first out of Buffer: "Retry" there would post it a second time
+                        backs[r["via"]].delete(r["post_id"])
+                    except Exception as e:  # noqa: BLE001 - tried again on the next pass
+                        _log("requeue_failed", item=item_id, channel=ch, error=str(e)[:200])
+                        continue
+                    warned.add((item_id, ch, "again"))
+                    _drop(receipts, item_id, ch)
+                    _log("requeued", item=item_id, channel=ch, error=p["error"]["message"][:200])
                 elif p["status"] == "error":
                     r.update(status="failed", error=(p["error"] or {}).get("message"))
                     _write("receipts.json", receipts)
@@ -639,7 +649,10 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                   + "\n".join(f"{ch}: {p}" for ch, p in why.items()))
     for ch in cfg.channels:
         via = via_of(ch, cfg)
-        for item in candidates(items, ch, receipts):
+        line = candidates(items, ch, receipts)
+        if ch in cfg.one_a_day:                 # the one Buffer had no room for goes first
+            line.sort(key=lambda i: (i["item_id"], ch, "again") not in warned)
+        for item in line:
             if STORE and STORE.seconds_left() < 120:
                 _log("out_of_time", note="the rest go in on the next pass")
                 return
@@ -809,6 +822,12 @@ def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict) -> N
 LIMIT = "LimitReachedError"                     # Buffer's answer when a channel is full for the day
 
 
+def _full(r: dict) -> bool:
+    """Queued in Buffer, then not published at its time because the channel was full for the day."""
+    return (r["status"] == "failed" and r["via"] == "buffer" and bool(r["post_id"])
+            and "daily posting limit" in str(r.get("error")))
+
+
 def _stuck(r: dict, ch: str) -> str:
     """A receipt that will not move by itself, in words for the owner."""
     who, why = _who(r, ch), re.sub(r"\s+", " ", str(r.get("error") or "no reason given"))
@@ -872,7 +891,7 @@ def _sync(backs: dict, warned, cfg: Settings) -> None:
     for item_id, ch in [(i, ch) for i, c in receipts["items"].items() for ch, r in c.items()
                         if r["status"] == "failed" and not r["post_id"] and str(r.get("error")).startswith(LIMIT)]:
         _drop(receipts, item_id, ch)            # refused for that day only
-    follow_up(backs, receipts, _now())
+    follow_up(backs, receipts, _now(), warned)
     items = load_feed()
     cancel_undone(backs, items, receipts, _now(), cfg)
     problems: dict = {}
