@@ -237,6 +237,44 @@ def test_a_refused_video_is_tried_once_more_at_the_next_slot_then_set_aside(w):
     assert w.mails[1:] == ["x: a video failed twice and was set aside"]
 
 
+def test_a_text_that_fails_for_the_later_day_does_not_stop_the_pass(w, monkeypatch):
+    w.send()
+    w.send(n=2, at="2026-12-23T15:00:01Z")
+    w.now, w.own.fail_post = DUE, d.Rejected("no")
+    v.tick()
+    w.own.fail_post, worded = None, g.worded
+    def bad(item, ch, news, cfg, when):
+        if item["item_id"].endswith(":1") and when > w.now.astimezone(timezone.utc) + timedelta(minutes=1):
+            raise ValueError("no text for that day")
+        return worded(item, ch, news, cfg, when)
+    monkeypatch.setattr(g, "worded", bad)
+    before, again = w.r(2)["due"], "x: a failed video can't be queued again yet"
+    v.tick()
+    v.tick()
+    assert not w.r() and w.r(2)["due"] == before        # nobody was moved for nothing
+    assert w.mails.count(again) == 1
+    w.now = datetime.fromisoformat(before)
+    v.tick()
+    assert w.r(2)["status"] == "published" and w.mails.count(again) == 2    # the next day
+    monkeypatch.setattr(g, "worded", worded)
+    v.tick()
+    assert w.r()["status"] == "scheduled"
+
+
+def test_a_video_the_platform_cannot_process_is_set_aside_and_an_ended_login_uses_up_nothing(w):
+    w.send()
+    w.now, w.own.fail_upload = DUE, d.Rejected("HTTP 401: login ended")
+    for _ in range(12):
+        v.tick()
+        w.now += timedelta(hours=3)
+    assert w.r()["status"] == "scheduled" and not any("set aside" in m for m in w.mails)
+    w.own.fail_upload = d.Rejected("X could not process the media: bad")
+    for _ in range(40):
+        w.now += timedelta(minutes=30) * 5
+        v.tick()
+    assert w.r()["status"] == "failed" and w.mails[-1] == "x: a video failed twice and was set aside" and not w.own.posts
+
+
 @pytest.mark.parametrize("err,status", [(TimeoutError("t"), "unknown"), (RuntimeError("500"), "unknown")])
 def test_an_unclear_answer_is_never_sent_again(w, err, status):
     w.send()

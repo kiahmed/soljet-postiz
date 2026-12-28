@@ -1,5 +1,6 @@
 """GTM videos -> Buffer: slots, undo, and never posting twice. Buffer is faked."""
 import copy
+import io
 import json
 import re
 import sys
@@ -581,6 +582,86 @@ def test_a_move_that_fails_never_leaves_two_at_one_time_and_goes_on_later(e):
     e.sync()
     dues = [e.due()[3], e.buf.posts["p2"]["dueAt"], e.buf.posts["p3"]["dueAt"]]
     assert dues == sorted(set(dues)) and e.receipt(1)["due"] == dues[0]
+
+
+@pytest.mark.parametrize("answer,certain", [
+    ({"errors": [{"message": "Internal server error"}], "data": None}, False),
+    ({"errors": [{"message": "x"}], "data": {"createPost": None}}, False),
+    (408, False), (502, False), (400, True),
+    ({"data": {"createPost": {"__typename": "InvalidInputError", "message": "no"}}}, True),
+    ({"data": {"createPost": {"__typename": "UnexpectedError", "message": "no"}}}, False)])
+def test_only_a_certain_no_from_buffer_counts_as_refused(monkeypatch, answer, certain):
+    def urlopen(req, timeout):
+        if isinstance(answer, int):
+            raise g.urllib.error.HTTPError("u", answer, "m", {}, io.BytesIO(b"{}"))
+        return io.BytesIO(json.dumps(answer).encode())
+    monkeypatch.setattr(g.urllib.request, "urlopen", urlopen)
+    with pytest.raises(Exception) as err:
+        g.Buffer("k").create({})
+    assert isinstance(err.value, g.Rejected) is certain
+
+
+@pytest.mark.parametrize("code,certain", [(400, True), (408, False), (500, False)])
+def test_only_a_certain_no_from_postiz_counts_as_refused(code, certain):
+    import requests
+    p = g.Postiz.__new__(g.Postiz)
+    resp = requests.Response()
+    resp.status_code = code
+
+    class C:
+        def create_post(self, **kw): raise requests.HTTPError("x", response=resp)
+    p.c = C()
+    with pytest.raises(Exception) as err:
+        p.create({"text": "t", "channelId": "c", "dueAt": "d", "media": "m"})
+    assert isinstance(err.value, g.Rejected) is certain
+
+
+def test_a_post_that_was_sent_is_never_queued_again(e):
+    e.feed(item(e.out, 1))
+    e.sync()
+    e.now = datetime(2026, 12, 26, 17, 5, tzinfo=g.ET)
+    e.buf.state.update(status="sent", externalLink=None, sentAt="2026-12-26T22:01:00+00:00")
+    e.sync()
+    assert e.receipt()["status"] == "published"
+    e.buf.state.update(status="error", sentAt=None, error={"message": "video too long"})
+    for _ in range(3):
+        e.now += timedelta(minutes=30)
+        e.sync()
+    assert len(e.buf.created) == 1 and not e.buf.deleted and e.mails == ["tiktok: check whether a video is out"]
+
+
+@pytest.mark.parametrize("why", [None, "", "Internal server error", "502 Bad Gateway", "Connection reset by peer",
+                                 "Service unavailable", "Network error"])
+def test_an_unclear_reason_is_not_tried_again(e, why):
+    e.feed(item(e.out, 1))
+    e.sync()
+    e.now += timedelta(days=5)
+    e.buf.state.update(status="error", error={"message": why} if why is not None else None)
+    e.sync()
+    e.sync()
+    assert len(e.buf.created) == 1 and not e.buf.deleted and e.mails == ["tiktok: check whether a video is out"]
+
+
+def test_a_post_deleted_by_hand_does_not_block_the_channel(e, monkeypatch):
+    queue_of(e, 3)
+    second, post = e.due()[1], e.buf.post
+    def gone(pid):
+        if pid == "p2":
+            raise g.Rejected("Post not found")
+        return post(pid)
+    monkeypatch.setattr(e.buf, "post", gone)
+    e.sync()
+    assert len(e.buf.created) == 4 and e.receipt(1)["status"] == "scheduled" and e.due()[3] != second
+
+
+def test_no_room_is_mailed_once_and_the_others_still_go(e):
+    queue_of(e, 3)
+    e.feed(*g.load_feed(), item(e.out, 4, at="2026-12-23T01:00:00+00:00"))
+    e.buf.raise_move = RuntimeError("down")
+    e.sync()
+    e.sync()
+    assert e.mails.count("tiktok: a failed video can't be queued again yet") == 1
+    assert e.receipt(4)["status"] == "scheduled" and not e.receipt(1)
 
 
 def test_deleted_in_buffer_but_not_noted_is_picked_up(e, monkeypatch):

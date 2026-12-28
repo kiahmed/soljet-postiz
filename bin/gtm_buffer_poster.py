@@ -177,6 +177,10 @@ def alert(subject: str, body: str) -> None:
 
 
 # --------------------------------------------------------------------- Buffer
+class Unanswered(Rejected):
+    """Buffer answered with an error instead of a result. Nothing to read; whether it wrote is not certain."""
+
+
 class Buffer:
     def __init__(self, key: str):
         self.key = key
@@ -189,7 +193,7 @@ class Buffer:
                 return json.load(r)
         except urllib.error.HTTPError as e:
             detail = e.read()[:300].decode("utf-8", "replace")
-            if 400 <= e.code < 500:
+            if 400 <= e.code < 500 and e.code != 408:
                 raise Rejected(f"HTTP {e.code}: {detail}") from None
             raise RuntimeError(f"HTTP {e.code}: {detail}") from None
 
@@ -199,7 +203,7 @@ class Buffer:
         if out.get("errors"):
             msg = "; ".join(str(e.get("message")) for e in out["errors"])[:300]
             # data present = part of it ran, so the outcome is not certain
-            raise (RuntimeError if out.get("data") else Rejected)(msg)
+            raise (RuntimeError if out.get("data") else Unanswered)(msg)
         return out["data"]
 
     def org(self) -> str:
@@ -224,8 +228,11 @@ class Buffer:
         return a["id"]
 
     def create(self, inp: dict) -> str:
-        r = self.gql("mutation($i:CreatePostInput!){createPost(input:$i){__typename "
-                     "... on PostActionSuccess{post{id}} ... on MutationError{message}}}", {"i": inp})["createPost"]
+        try:
+            r = self.gql("mutation($i:CreatePostInput!){createPost(input:$i){__typename "
+                         "... on PostActionSuccess{post{id}} ... on MutationError{message}}}", {"i": inp})["createPost"]
+        except Unanswered as e:                 # e.g. "Internal server error": the post may be there
+            raise RuntimeError(str(e)) from None
         if r["__typename"] == "PostActionSuccess":
             return r["post"]["id"]
         if r["__typename"] in ("UnexpectedError", "RestProxyError"):
@@ -280,7 +287,7 @@ class Postiz:
             out = self.c.create_post(text=inp["text"], integration_ids=[inp["channelId"]], mode="schedule",
                                      publish_date=inp["dueAt"], media=[inp["media"]])
         except requests.HTTPError as e:
-            if 400 <= e.response.status_code < 500:
+            if 400 <= e.response.status_code < 500 and e.response.status_code != 408:
                 raise Rejected(str(e)[:300]) from None
             raise
         return out[0]["postId"]
@@ -567,7 +574,7 @@ def follow_up(backs: dict, receipts: dict, now: datetime, warned) -> None:
                 try:
                     p = backs[r["via"]].post(r["post_id"])
                 except Exception as e:  # noqa: BLE001
-                    if r.get("back") and "not found" in str(e):     # deleted last time, but not noted
+                    if r.get("back") and "Post not found" in str(e):     # deleted last time, but not noted
                         _drop(receipts, item_id, ch)
                         continue
                     _log("status_check_failed", item=item_id, channel=ch, error=str(e)[:200])
@@ -578,7 +585,8 @@ def follow_up(backs: dict, receipts: dict, now: datetime, warned) -> None:
                     _log("published", item=item_id, channel=ch, url=r["url"])
                 elif p["status"] == "error":
                     why = (p["error"] or {}).get("message") or "no reason given"
-                    if r["via"] != "buffer" or p["externalLink"] or p["sentAt"] or UNCLEAR.search(why):
+                    if (r["status"] != "scheduled" or r["via"] != "buffer" or p["externalLink"] or p["sentAt"]
+                            or UNCLEAR.search(why)):    # only a certain "not posted" is ever tried again
                         r.update(status="failed", error=why)
                         _write("receipts.json", receipts)
                         alert(f"{ch}: check whether a video is out", f"{item_id}\n{why}\nNot sent again.")
@@ -693,11 +701,24 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                     warned.add((item["item_id"], ch, "text"))
                     alert(f"{ch}: a video's text can't be used", f"{item['item_id']}\n{str(e)[:300]}")
                 continue
+            again = item["item_id"] in failed and ch not in cfg.one_a_day   # (there only one is queued at a time)
+
+            def no_room(e: Exception) -> None:  # nothing sent yet: tried again on the next pass
+                why = f"{type(e).__name__}: {str(e)[:200]}"
+                problems.setdefault(item["item_id"], {})[ch] = f"no time found for it yet, it will keep trying: {why}"
+                _log("make_room_failed", item=item["item_id"], channel=ch, error=why)
+                mail_once(warned, ch, "no room", _now(), f"{ch}: a failed video can't be queued again yet",
+                          f"{item['item_id']}\n{why}\nIt keeps trying.")
             if via == "direct":                 # publish_due() uploads and posts it at its time
                 now = _now()
-                if item["item_id"] in failed:
-                    due = make_room(backs, items, receipts, ch, cfg, now)
-                    first = worded(item, ch, news, cfg, datetime.fromisoformat(due))
+                if again:
+                    try:                        # its text for that day first, then the others move
+                        due, moves = plan_room(backs, items, receipts, ch, cfg, now)
+                        first = worded(item, ch, news, cfg, datetime.fromisoformat(due))
+                        make_room(backs, receipts, ch, moves)
+                    except Exception as e:  # noqa: BLE001
+                        no_room(e)
+                        continue
                 else:
                     due = due_time(item, ch, cfg, {r["due"] for r in mine}, now)
                 receipts["items"].setdefault(item["item_id"], {})[ch] = {
@@ -736,19 +757,24 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 _log("changed_before_sending", item=item["item_id"], channel=ch)
                 continue
             now = _now()                        # one clock for text and time: midnight may have passed
-            again = item["item_id"] in failed and ch not in cfg.one_a_day   # (there only one is queued at a time)
             try:
-                due = (make_room(backs, items, receipts, ch, cfg, now) if again
-                       else due_time(item, ch, cfg, {r["due"] for r in mine}, now))
-            except Exception as e:  # noqa: BLE001 - nothing sent yet: tried again on the next pass
-                problems.setdefault(item["item_id"], {})[ch] = f"no room made yet, it will keep trying: {str(e)[:200]}"
-                _log("make_room_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
-                break
+                due, moves = (plan_room(backs, items, receipts, ch, cfg, now) if again
+                              else (due_time(item, ch, cfg, {r["due"] for r in mine}, now), []))
+            except Exception as e:  # noqa: BLE001
+                no_room(e)
+                continue
             try:                                # a one-a-day channel may post it on a later day
                 ready = worded(item, ch, news, cfg, datetime.fromisoformat(due) if again or ch in cfg.one_a_day else now)
             except Exception as e:  # noqa: BLE001 - the next pass mails it
                 problems.setdefault(item["item_id"], {})[ch] = f"text can't be used: {type(e).__name__}: {str(e)[:200]}"
                 _log("wording_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
+                if again:
+                    no_room(e)
+                continue
+            try:
+                make_room(backs, receipts, ch, moves)
+            except Exception as e:  # noqa: BLE001
+                no_room(e)
                 continue
             inp = post_input(ready, ch, target["id"], asset)
             text = _text(ready, ch)
@@ -832,6 +858,14 @@ def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict, warn
             later(f"{_who(r, ch)} can't be reached: {e}")
             continue
         except Exception as e:  # noqa: BLE001 - nothing is public yet
+            if isinstance(e, Rejected) and NO_MEDIA in str(e):      # this video, not the login or the line
+                stop.add(ch)
+                if back_in_line(item_id, ch, r, str(e), warned, _now()):
+                    _drop(receipts, item_id, ch)
+                else:
+                    r.update(status="failed", error=str(e)[:300])
+                    _write("receipts.json", receipts)
+                continue
             later(f"upload failed: {said(e)}")
             continue
         if not current():
@@ -865,7 +899,10 @@ def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict, warn
 LIMIT = "LimitReachedError"                     # Buffer's answer when a channel is full for the day
 
 
-UNCLEAR = re.compile(r"tim(e|ed)[ -]?out|may (already )?(have|be)|still processing|unknown|unexpected", re.I)
+UNCLEAR = re.compile(r"no reason given|tim(e|ed)[ -]?out|may (already )?(have|be)|still processing|unknown|unexpected"
+                     r"|internal|server|gateway|network|unavailable|socket|econn|connection (was |is )?(reset|closed|refused"
+                     r"|lost|aborted|error|failed)|\b5\d\d\b", re.I)
+NO_MEDIA = "could not process the media"         # X or LinkedIn about the video itself, before any post
 
 
 def back_in_line(item_id: str, ch: str, r: dict, why: str, warned, now: datetime) -> bool:
@@ -895,10 +932,10 @@ def mail_once(warned, ch: str, what: str, now: datetime, subject: str, body: str
         alert(subject, body)
 
 
-def make_room(backs: dict, items: list[dict], receipts: dict, ch: str, cfg: Settings, now: datetime) -> str:
-    """The channel's next time, for a video that failed. Those queued before the first free slot move
-    back one each, the last one first, so no two ever share a time and a stop halfway leaves a gap,
-    not a double. Buffer is asked first: a post may have been moved there by hand, or be a draft."""
+def plan_room(backs: dict, items: list[dict], receipts: dict, ch: str, cfg: Settings, now: datetime) -> tuple[str, list]:
+    """The channel's next time, for a video that failed, and who has to move for it: those queued
+    before the first free slot, back one each. Nothing is moved yet. Buffer is asked first: a post
+    may have been moved there by hand, deleted, or be a draft."""
     today = now.astimezone(ET).date().isoformat()
     live = {i["item_id"] for i in items if i.get("day") == today and not i["item_id"].startswith("reflex:intro:")}
     line = []
@@ -907,7 +944,12 @@ def make_room(backs: dict, items: list[dict], receipts: dict, ch: str, cfg: Sett
         if not r or r["status"] != "scheduled" or r["via"] == "postiz" or r.get("back"):
             continue
         if r["via"] == "buffer":
-            p = backs["buffer"].post(r["post_id"])
+            try:
+                p = backs["buffer"].post(r["post_id"])
+            except Rejected as e:
+                if "Post not found" in str(e):  # deleted there by hand
+                    continue
+                raise
             if p["status"] != "scheduled" or not p.get("dueAt"):
                 continue
             due = datetime.fromisoformat(p["dueAt"])
@@ -916,17 +958,23 @@ def make_room(backs: dict, items: list[dict], receipts: dict, ch: str, cfg: Sett
             line.append(r)
     _write("receipts.json", receipts)
     free = next_slot(cfg.slots[ch], {c[ch]["due"] for c in receipts["items"].values() if c.get(ch, {}).get("due")}, now)
+    moves = []
     for r in sorted(line, key=lambda r: r["due"], reverse=True):
-        if not now + MIN_LEAD <= datetime.fromisoformat(r["due"]) < datetime.fromisoformat(free):
-            continue
-        old = r["due"]
+        if now + MIN_LEAD <= datetime.fromisoformat(r["due"]) < datetime.fromisoformat(free):
+            moves.append((r, free))
+            free = r["due"]
+    return free, moves
+
+
+def make_room(backs: dict, receipts: dict, ch: str, moves: list) -> None:
+    """The last one first, each into a free time: no two ever share one, and a stop halfway leaves
+    a gap that the next pass uses."""
+    for r, due in moves:
         if r["via"] == "buffer":
-            backs["buffer"].move(r["post_id"], free)
-        r.update(due=free, at=free.replace(".000Z", "+00:00"))
+            backs["buffer"].move(r["post_id"], due)
+        _log("moved_back", channel=ch, due=due, was=r["due"])
+        r.update(due=due, at=due.replace(".000Z", "+00:00"))
         _write("receipts.json", receipts)
-        _log("moved_back", channel=ch, due=free, was=old)
-        free = old
-    return free
 
 
 def _stuck(r: dict, ch: str) -> str:
@@ -1019,7 +1067,7 @@ def backends() -> dict:
     if not env.get("BUFFER_KEY"):
         raise RuntimeError("BUFFER_KEY is not set")
     from src.lib.direct import Direct
-    return {"buffer": Buffer(env["BUFFER_KEY"]), "postiz": Postiz(env), "direct": Direct()}
+    return {"buffer": Buffer(env["BUFFER_KEY"].strip()), "postiz": Postiz(env), "direct": Direct()}
 
 
 def check() -> None:
