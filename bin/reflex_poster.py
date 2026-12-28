@@ -727,6 +727,8 @@ def _post_direct(own: Direct, label: str, parts: list[str], png: bytes, alt: str
         _log("post_unclear" if maybe else "post_failed", event_id=event_id, channel=label, error=out["error"], via="direct")
         if maybe:
             video_cloud.g.alert(f"{label}: check whether a post is out", f"{event_id}\n{out['error']}\nNot sent again.")
+        else:
+            video_cloud.g.alert(f"{label}: an image post failed", f"{event_id}\n{out['error']}")
     if out["state"] == "PUBLISHED":
         for reply in parts[1:]:
             try:

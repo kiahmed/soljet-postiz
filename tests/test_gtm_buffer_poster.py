@@ -35,7 +35,8 @@ def item(root, n, bucket="proof", at="2026-12-23T10:00:00+00:00", **kw):
 class Fake:
     def __init__(self):
         self.created, self.deleted, self.calls = [], [], 0
-        self.raise_create = self.raise_delete = self.on_upload = None
+        self.raise_create = self.raise_delete = self.on_upload = self.raise_move = None
+        self.posts, self.moved = {}, []         # a post with a state of its own, by id
         self.state = {"status": "scheduled", "externalLink": None, "sentAt": None, "error": None}
         self.services = [("tiktok", "reflex_news_trades"), ("linkedin-page", "Reflex"), ("x", "REFLEX")]
 
@@ -58,6 +59,12 @@ class Fake:
             raise self.raise_create
         return f"p{len(self.created)}"
 
+    def move(self, pid, due):
+        if self.raise_move:
+            raise self.raise_move
+        self.moved.append((pid, due))
+        self.posts[pid] = {**self.posts[pid], "dueAt": due}
+
     def delete(self, pid):
         if self.raise_delete:
             raise self.raise_delete
@@ -65,7 +72,7 @@ class Fake:
 
     def post(self, pid):
         self.calls += 1
-        return dict(self.state)
+        return dict(self.posts.get(pid, self.state))
 
 
 class Env:
@@ -154,8 +161,17 @@ def test_undo_while_buffer_is_already_sending_leaves_it(e):
     assert not e.buf.deleted and e.receipt()
 
 
-@pytest.mark.parametrize("err,status", [(g.Rejected("no"), "failed"), (TimeoutError("t"), "unknown")])
-def test_refused_or_unknown_is_never_sent_again(e, err, status):
+def test_refused_when_queueing_is_tried_once_more(e):
+    e.feed(item(e.out, 1))
+    e.buf.raise_create = g.Rejected("no")
+    for _ in range(4):
+        e.sync()
+    assert len(e.buf.created) == 2 and e.receipt()["status"] == "failed"
+    assert e.mails == ["tiktok: posting failed, it is tried again", "tiktok: a video failed twice and was set aside"]
+
+
+@pytest.mark.parametrize("err,status", [(TimeoutError("t"), "unknown")])
+def test_unknown_is_never_sent_again(e, err, status):
     e.feed(item(e.out, 1))
     e.buf.raise_create = err
     e.sync()
@@ -219,14 +235,14 @@ def test_link_is_recorded_after_the_slot_and_then_buffer_is_left_alone(e):
     assert not e.buf.deleted and e.receipt() and e.buf.calls == n and not e.mails
 
 
-def test_publish_error_is_mailed_once(e):
+def test_an_unclear_publish_error_is_mailed_once_and_not_repeated(e):
     e.feed(item(e.out, 1))
     e.sync()
     e.now = datetime(2026, 12, 26, 17, 5, tzinfo=g.ET)
-    e.buf.state = {"status": "error", "externalLink": None, "sentAt": None, "error": {"message": "bad"}}
+    e.buf.state = {"status": "error", "externalLink": None, "sentAt": None, "error": {"message": "Request timed out"}}
     e.sync()
     e.sync()
-    assert e.mails == ["tiktok: video failed to publish"] and len(e.buf.created) == 1
+    assert e.mails == ["tiktok: check whether a video is out"] and len(e.buf.created) == 1
 
 
 def test_never_more_than_ten_queued(e):
@@ -469,8 +485,7 @@ def test_daily_limit_waits_instead_of_losing_the_video(e):
 FULL = "This post would go over this channel's daily posting limit, so it wasn't published."
 
 
-@pytest.mark.parametrize("already_failed", [False, True])
-def test_a_post_buffer_had_no_room_for_goes_next_and_the_others_follow(e, already_failed):
+def test_a_post_buffer_had_no_room_for_goes_next_and_the_others_follow(e):
     e.buf.services.append(("youtube", "Reflex Trades"))
     e.cfg = g.Settings({**RAW, "GTM_VIDEO_CHANNELS": "youtube_shorts", "GTM_VIDEO_ONE_A_DAY": "youtube_shorts",
                         "GTM_VIDEO_SLOTS_YOUTUBE_SHORTS": "daily 09:00"})
@@ -481,15 +496,10 @@ def test_a_post_buffer_had_no_room_for_goes_next_and_the_others_follow(e, alread
     e.feed(first, newer)
     e.now = WED.replace(hour=9, minute=30)
     e.buf.state.update(status="error", error={"message": FULL})
-    if already_failed:                          # noted as failed by the version before this rule
-        data = g._read("receipts.json", {})
-        for r in (c["youtube_shorts"] for c in data["items"].values()):
-            r.update(status="failed", error=FULL)
-        g._write("receipts.json", data)
     e.buf.raise_create = g.Rejected("LimitReachedError: the maximum number of posts (0)")
     e.sync()
     e.sync()                                    # Buffer stays full until the night
-    assert e.buf.deleted == ["p1"] and not e.mails
+    assert e.buf.deleted == ["p1"] and e.mails == ["youtube_shorts: posting failed, it is tried again"]
     e.now, e.buf.raise_create = WED.replace(hour=23, minute=0), None
     e.sync()
     assert number(e.buf.created[-1]) == "1" and e.due()[-1] == "2026-12-24T14:00:00.000Z"
@@ -512,14 +522,77 @@ def test_a_failed_post_that_cannot_be_deleted_is_not_queued_again_until_it_is(e)
     assert e.buf.deleted == ["p1"] and len(e.buf.created) == 2 and e.receipt()["post_id"] == "p2"
 
 
-def test_any_other_failure_is_still_reported_and_not_repeated(e):
+def test_any_other_failure_is_tried_once_more_then_set_aside(e):
     e.feed(item(e.out, 1))
     e.sync()
-    e.now += g.timedelta(days=5)
     e.buf.state.update(status="error", error={"message": "video too long"})
+    for _ in range(4):
+        e.now += g.timedelta(days=5)
+        e.sync()
+    assert e.receipt()["status"] == "failed" and len(e.buf.created) == 2 and e.buf.deleted == ["p1", "p2"]
+    assert e.mails == ["tiktok: posting failed, it is tried again", "tiktok: a video failed twice and was set aside"]
+    e.feed()                                    # undone on the board, then approved again
     e.sync()
+    e.feed(item(e.out, 1))
     e.sync()
-    assert e.receipt()["status"] == "failed" and len(e.buf.created) == 1 and len(e.mails) == 1 and not e.buf.deleted
+    assert e.receipt()["status"] == "scheduled" and len(e.buf.created) == 3
+
+
+def queue_of(e, n):
+    """n videos in Buffer, each with a state of its own; the first one failed at its time."""
+    e.feed(*(item(e.out, i, at=f"2026-12-23T{20 - i}:00:00+00:00") for i in range(1, n + 1)))
+    e.sync()
+    e.buf.posts = {f"p{i}": {"status": "scheduled", "dueAt": e.due()[i - 1], "externalLink": None, "sentAt": None,
+                             "error": None} for i in range(1, n + 1)}
+    e.now = datetime.fromisoformat(e.due()[0]).astimezone(g.ET) + timedelta(minutes=20)
+    e.buf.posts["p1"].update(status="error", error={"message": "Something went wrong"})
+
+
+def test_the_failed_one_takes_the_next_time_and_the_others_move_back_one(e):
+    queue_of(e, 3)
+    first, second, third = e.due()
+    e.sync()
+    after = e.buf.moved[0][1]
+    assert e.buf.moved == [("p3", after), ("p2", third)] and after > third
+    assert e.due()[3] == second and e.buf.deleted == ["p1"]
+    assert [e.receipt(i)["due"] for i in (1, 2, 3)] == [second, third, after]
+    moved = list(e.buf.moved)
+    e.buf.posts["p4"] = {**e.buf.posts["p2"], "dueAt": second}
+    e.sync()
+    assert e.buf.moved == moved and len(e.buf.created) == 4     # nothing more on the next pass
+
+
+def test_moving_back_uses_the_times_in_buffer_and_leaves_drafts_alone(e):
+    queue_of(e, 3)
+    _, second, third = e.due()
+    e.buf.posts["p2"]["dueAt"] = "2026-12-27T17:00:00.000Z"     # moved there by hand
+    e.buf.posts["p3"]["status"] = "draft"
+    e.sync()
+    assert e.buf.moved == [] and e.due()[3] == second           # its old time is free, nobody has to move
+    assert e.receipt(2)["due"] == "2026-12-27T17:00:00.000Z"
+
+
+def test_a_move_that_fails_never_leaves_two_at_one_time_and_goes_on_later(e):
+    queue_of(e, 3)
+    e.buf.raise_move = RuntimeError("down")
+    e.sync()
+    assert len(e.buf.created) == 3 and "keep trying" in g._read("problems.json", {})["items"]["reflex:1"]["tiktok"]
+    e.buf.raise_move = None
+    e.sync()
+    dues = [e.due()[3], e.buf.posts["p2"]["dueAt"], e.buf.posts["p3"]["dueAt"]]
+    assert dues == sorted(set(dues)) and e.receipt(1)["due"] == dues[0]
+
+
+def test_deleted_in_buffer_but_not_noted_is_picked_up(e, monkeypatch):
+    queue_of(e, 1)
+    drop = g._drop
+    monkeypatch.setattr(g, "_drop", lambda *a: (_ for _ in ()).throw(RuntimeError("db down")))
+    with pytest.raises(RuntimeError):
+        e.sync()
+    monkeypatch.setattr(g, "_drop", drop)
+    monkeypatch.setattr(e.buf, "post", lambda pid: (_ for _ in ()).throw(g.Rejected("Post not found")))
+    e.sync()
+    assert len(e.buf.created) == 2 and e.receipt()["post_id"] == "p2" and len(e.mails) == 1
 
 
 def test_intro_links_say_where_they_came_from(e):
@@ -539,9 +612,10 @@ def test_a_refused_video_is_shown_and_gets_a_new_try_once_changed(e):
     e.buf.raise_create = g.Rejected('400 Bad Request for https://p/posts body: {"message":"post is too long, please fix it"}')
     e.sync()
     e.sync()
-    assert len(e.buf.created) == 1 and e.receipt()["status"] == "failed"        # the same text is not tried again
+    e.sync()
+    assert len(e.buf.created) == 2 and e.receipt()["status"] == "failed"        # the same text gets one more try
     why = g._read("problems.json", {})["items"]["reflex:1"]["tiktok"]
-    assert why.startswith("Buffer refused it: post is too long, please fix it.")
+    assert why.startswith("Buffer refused it twice: post is too long, please fix it.")
     e.buf.raise_create = None
     changed = item(e.out, 1)
     changed["channels"]["tiktok"]["text"] = "shorter"

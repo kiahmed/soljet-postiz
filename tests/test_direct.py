@@ -219,8 +219,26 @@ def test_withdrawn_before_its_slot_never_posts(w):
     assert not w.own.posts and not w.r() and not w.buf.deleted
 
 
-@pytest.mark.parametrize("err,status", [(d.Rejected("no"), "failed"), (TimeoutError("t"), "unknown"), (RuntimeError("500"), "unknown")])
-def test_a_refusal_or_an_unclear_answer_is_never_sent_again(w, err, status):
+def test_a_refused_video_is_tried_once_more_at_the_next_slot_then_set_aside(w):
+    w.send()
+    w.now, w.own.fail_post = DUE, d.Rejected("no")
+    v.tick()
+    assert not w.r() and w.mails == ["x: posting failed, it is tried again"]
+    v.tick()
+    due = datetime.fromisoformat(w.r()["due"])
+    assert w.r()["status"] == "scheduled" and due > w.now and len(w.own.posts) == 1
+    w.now = due
+    v.tick()
+    w.own.fail_post = None
+    for _ in range(3):
+        w.now += timedelta(days=1)
+        v.tick()
+    assert len(w.own.posts) == 2 and w.r()["status"] == "failed"
+    assert w.mails[1:] == ["x: a video failed twice and was set aside"]
+
+
+@pytest.mark.parametrize("err,status", [(TimeoutError("t"), "unknown"), (RuntimeError("500"), "unknown")])
+def test_an_unclear_answer_is_never_sent_again(w, err, status):
     w.send()
     w.now, w.own.fail_post = DUE, err
     v.tick()

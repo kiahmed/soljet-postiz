@@ -115,9 +115,13 @@ def _who(r: dict, ch: str) -> str:
     return {"x": "X", "linkedin": "LinkedIn"}[ch] if r["via"] == "direct" else r["via"].title()
 
 
-def settings() -> Settings:
+def _tier() -> dict:
     from src.lib.config_loader import load_tier
-    return Settings(load_tier("reflex").raw)
+    return load_tier("reflex").raw
+
+
+def settings() -> Settings:
+    return Settings(_tier())
 
 
 def _now() -> datetime:
@@ -167,7 +171,7 @@ def alert(subject: str, body: str) -> None:
     try:
         wd = _watchdog()
         env = _env()
-        wd._send(env, wd._recipient("reflex", env), f"[Reflex videos] {subject}", body)
+        wd._send(env, _tier().get("REFLEX_ALERT_TO") or wd._recipient("reflex", env), f"[Reflex poster] {subject}", body)
     except Exception as e:  # noqa: BLE001
         _log("alert_failed", error=type(e).__name__)
 
@@ -232,6 +236,12 @@ class Buffer:
         r = self.gql("mutation($i:DeletePostInput!){deletePost(input:$i){__typename "
                      "... on MutationError{message}}}", {"i": {"id": post_id}})["deletePost"]
         if r["__typename"] != "DeletePostSuccess":
+            raise RuntimeError(f"{r['__typename']}: {r.get('message')}")
+
+    def move(self, post_id: str, due: str) -> None:
+        r = self.gql("mutation($i:EditPostInput!){editPost(input:$i){__typename ... on MutationError{message}}}",
+                     {"i": {"id": post_id, "mode": "customScheduled", "dueAt": due}})["editPost"]
+        if r["__typename"] != "PostActionSuccess":
             raise RuntimeError(f"{r['__typename']}: {r.get('message')}")
 
     def post(self, post_id: str) -> dict:
@@ -540,8 +550,8 @@ def worded(item: dict, ch: str, news: dict | None, cfg: Settings, now: datetime)
 
 # ------------------------------------------------------------------------ sync
 def follow_up(backs: dict, receipts: dict, now: datetime, warned) -> None:
-    """After its slot, turn a 'scheduled' receipt into published (with the link) or failed.
-    One that failed only because Buffer was full for the day goes back in line, ahead of the others."""
+    """After its slot, turn a 'scheduled' receipt into published (with the link), or see to it that
+    one that failed is tried once more (back_in_line)."""
     for item_id, chans in list(receipts["items"].items()):
         for ch, r in list(chans.items()):
             due = datetime.fromisoformat(r["at"])
@@ -552,30 +562,42 @@ def follow_up(backs: dict, receipts: dict, now: datetime, warned) -> None:
                       "It may be queued there; it will not be sent again.")
             elif r["via"] == "direct":
                 continue                        # publish_due() has the answer itself
-            elif now > due and (r["status"] == "scheduled" or _full(r) or (
+            elif now > due and (r["status"] == "scheduled" or (
                     r["status"] == "published" and not r["url"] and now < due + timedelta(days=1))):
                 try:
                     p = backs[r["via"]].post(r["post_id"])
                 except Exception as e:  # noqa: BLE001
+                    if r.get("back") and "not found" in str(e):     # deleted last time, but not noted
+                        _drop(receipts, item_id, ch)
+                        continue
                     _log("status_check_failed", item=item_id, channel=ch, error=str(e)[:200])
                     continue
                 if p["status"] == "sent":
                     r.update(status="published", url=p["externalLink"], at=p["sentAt"] or r["at"])
                     _write("receipts.json", receipts)
                     _log("published", item=item_id, channel=ch, url=r["url"])
-                elif p["status"] == "error" and _full({**r, "status": "failed", "error": (p["error"] or {}).get("message")}):
-                    try:                        # first out of Buffer: "Retry" there would post it a second time
-                        backs[r["via"]].delete(r["post_id"])
-                    except Exception as e:  # noqa: BLE001 - tried again on the next pass
-                        _log("requeue_failed", item=item_id, channel=ch, error=str(e)[:200])
-                        continue
-                    warned.add((item_id, ch, "again"))
-                    _drop(receipts, item_id, ch)
-                    _log("requeued", item=item_id, channel=ch, error=p["error"]["message"][:200])
                 elif p["status"] == "error":
-                    r.update(status="failed", error=(p["error"] or {}).get("message"))
-                    _write("receipts.json", receipts)
-                    alert(f"{ch}: video failed to publish", f"{item_id}\n{r['error']}\nNot retried.")
+                    why = (p["error"] or {}).get("message") or "no reason given"
+                    if r["via"] != "buffer" or p["externalLink"] or p["sentAt"] or UNCLEAR.search(why):
+                        r.update(status="failed", error=why)
+                        _write("receipts.json", receipts)
+                        alert(f"{ch}: check whether a video is out", f"{item_id}\n{why}\nNot sent again.")
+                        continue
+                    back = r.get("back") or back_in_line(item_id, ch, r, why, warned, now)
+                    if back:
+                        r["back"] = True        # saved first: a crash after the delete is picked up above
+                        _write("receipts.json", receipts)
+                    gone = True
+                    try:                        # out of Buffer: "Retry" there would post it a second time
+                        backs[r["via"]].delete(r["post_id"])
+                    except Exception as e:  # noqa: BLE001
+                        gone = False
+                        _log("delete_failed", item=item_id, channel=ch, error=str(e)[:200])
+                    if back and gone:           # not gone: tried again on the next pass
+                        _drop(receipts, item_id, ch)
+                    elif not back:              # without a post_id a new approval gets a new try (cancel_undone)
+                        r.update(status="failed", error=why, post_id=None if gone else r["post_id"])
+                        _write("receipts.json", receipts)
                 elif p["status"] == "scheduled" and p.get("dueAt") and datetime.fromisoformat(p["dueAt"]) > now:
                     r.update(at=p["dueAt"].replace("Z", "+00:00"), due=_iso(datetime.fromisoformat(p["dueAt"])))
                     _write("receipts.json", receipts)       # moved by hand in Buffer: its slot is the new one
@@ -650,8 +672,8 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
     for ch in cfg.channels:
         via = via_of(ch, cfg)
         line = candidates(items, ch, receipts)
-        if ch in cfg.one_a_day:                 # the one Buffer had no room for goes first
-            line.sort(key=lambda i: (i["item_id"], ch, "again") not in warned)
+        failed = {i["item_id"] for i in line if (i["item_id"], ch, "again") in warned}
+        line.sort(key=lambda i: i["item_id"] not in failed)     # one that failed goes first
         for item in line:
             if STORE and STORE.seconds_left() < 120:
                 _log("out_of_time", note="the rest go in on the next pass")
@@ -673,7 +695,11 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 continue
             if via == "direct":                 # publish_due() uploads and posts it at its time
                 now = _now()
-                due = due_time(item, ch, cfg, {r["due"] for r in mine}, now)
+                if item["item_id"] in failed:
+                    due = make_room(backs, items, receipts, ch, cfg, now)
+                    first = worded(item, ch, news, cfg, datetime.fromisoformat(due))
+                else:
+                    due = due_time(item, ch, cfg, {r["due"] for r in mine}, now)
                 receipts["items"].setdefault(item["item_id"], {})[ch] = {
                     "via": via, "clip": item["media"]["clip"], "status": "scheduled", "post_id": None, "url": None,
                     "at": due.replace(".000Z", "+00:00"), "due": due, "fingerprint": fingerprint(item, ch),
@@ -689,6 +715,8 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 target = find_channel(chans, ch)
                 if not target:
                     _log("not_connected", channel=ch)
+                    mail_once(warned, ch, "not connected", now, f"{ch}: not connected in {via.title()}",
+                              f"Videos for {ch} wait until it is connected again.")
                     for i in candidates(items, ch, receipts):
                         problems.setdefault(i["item_id"], {})[ch] = f"{ch} is not connected in {via.title()}"
                     break
@@ -708,9 +736,16 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                 _log("changed_before_sending", item=item["item_id"], channel=ch)
                 continue
             now = _now()                        # one clock for text and time: midnight may have passed
-            due = due_time(item, ch, cfg, {r["due"] for r in mine}, now)
+            again = item["item_id"] in failed and ch not in cfg.one_a_day   # (there only one is queued at a time)
+            try:
+                due = (make_room(backs, items, receipts, ch, cfg, now) if again
+                       else due_time(item, ch, cfg, {r["due"] for r in mine}, now))
+            except Exception as e:  # noqa: BLE001 - nothing sent yet: tried again on the next pass
+                problems.setdefault(item["item_id"], {})[ch] = f"no room made yet, it will keep trying: {str(e)[:200]}"
+                _log("make_room_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
+                break
             try:                                # a one-a-day channel may post it on a later day
-                ready = worded(item, ch, news, cfg, datetime.fromisoformat(due) if ch in cfg.one_a_day else now)
+                ready = worded(item, ch, news, cfg, datetime.fromisoformat(due) if again or ch in cfg.one_a_day else now)
             except Exception as e:  # noqa: BLE001 - the next pass mails it
                 problems.setdefault(item["item_id"], {})[ch] = f"text can't be used: {type(e).__name__}: {str(e)[:200]}"
                 _log("wording_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
@@ -733,12 +768,15 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                     problems.setdefault(item["item_id"], {})[ch] = f"waiting, it will keep trying: {str(e)[:200]}"
                     _log("daily_limit", item=item["item_id"], channel=ch, error=str(e)[:200])
                     break
+                if back_in_line(item["item_id"], ch, r, str(e), warned, now):
+                    _drop(receipts, item["item_id"], ch)
+                    problems.setdefault(item["item_id"], {})[ch] = f"refused, tried once more: {str(e)[:200]}"
+                    break
                 r.update(status="failed", error=str(e)[:300])
             except Exception as e:  # noqa: BLE001 - it may be queued: never retry
                 r.update(status="unknown", error=str(e)[:300])
             _write("receipts.json", receipts)
             if r["status"] == "failed":
-                alert(f"{ch}: {via.title()} refused a video", f"{item['item_id']}\n{r['error']}\nNot retried.")
                 break
             if r["status"] == "unknown":
                 alert(f"{ch}: check {via.title()} for a video", f"{item['item_id']}\n{r['error']}\n"
@@ -751,7 +789,7 @@ def _text(item: dict, ch: str) -> str:
     return "\n\n".join(c[k] for k in ("title", "text", "description") if c.get(k))
 
 
-def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict) -> None:
+def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict, warned) -> None:
     """Direct channels: upload and post what is due now. The receipt is saved as "creating"
     before the post is made, so a crash or an unclear answer never leads to a second one."""
     waiting = sorted((r["due"], item_id, ch) for item_id, c in receipts["items"].items() for ch, r in c.items()
@@ -768,7 +806,8 @@ def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict) -> N
 
         if _now() > datetime.fromisoformat(r["at"]) + timedelta(hours=2):
             # e.g. a login that had ended: late videos take new slots instead of going out all at once
-            alert(f"{ch}: a video missed its time", f"{item_id}\n{r.get('error') or 'no pass ran then'}\nIt gets the next free slot.")
+            alert(f"{ch}: a video missed its time", f"{item_id}\n{r.get('error') or 'no pass ran then'}\nIt goes out next on this channel.")
+            warned.add((item_id, ch, "again"))
             _drop(receipts, item_id, ch)
             _log("missed_slot", item=item_id, channel=ch, due=r["due"])
             continue
@@ -776,6 +815,7 @@ def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict) -> N
         def later(why: str) -> None:
             problems.setdefault(item_id, {})[ch] = f"{why[:200]}; it will keep trying"
             _log("post_delayed", item=item_id, channel=ch, error=why[:300])
+            mail_once(warned, ch, "delayed", _now(), f"{ch}: posting is failing", f"{item_id}\n{why[:300]}\nIt keeps trying.")
             stop.add(ch)
             r["error"] = why[:300]
             _write("receipts.json", receipts)
@@ -809,23 +849,84 @@ def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict) -> N
             later(str(e))
             continue
         except Rejected as e:
+            stop.add(ch)
+            if back_in_line(item_id, ch, r, str(e), warned, _now()):
+                _drop(receipts, item_id, ch)
+                continue
             r.update(status="failed", error=str(e)[:300])
         except Exception as e:  # noqa: BLE001 - it may be out: never retry
             r.update(status="unknown", error=said(e))
         _write("receipts.json", receipts)
-        if r["status"] != "published":
+        if r["status"] == "unknown":
             stop.add(ch)
-            alert(f"{ch}: {_who(r, ch)} refused a video" if r["status"] == "failed" else f"{ch}: check {_who(r, ch)} for a video",
-                  f"{item_id}\n{r['error']}\nNot retried.")
+            alert(f"{ch}: check {_who(r, ch)} for a video", f"{item_id}\n{r['error']}\nIt may be out; not sent again.")
 
 
 LIMIT = "LimitReachedError"                     # Buffer's answer when a channel is full for the day
 
 
-def _full(r: dict) -> bool:
-    """Queued in Buffer, then not published at its time because the channel was full for the day."""
-    return (r["status"] == "failed" and r["via"] == "buffer" and bool(r["post_id"])
-            and "daily posting limit" in str(r.get("error")))
+UNCLEAR = re.compile(r"tim(e|ed)[ -]?out|may (already )?(have|be)|still processing|unknown|unexpected", re.I)
+
+
+def back_in_line(item_id: str, ch: str, r: dict, why: str, warned, now: datetime) -> bool:
+    """The channel said no and nothing was posted. The first time the video goes back in line, ahead of
+    the others; the second time it is set aside. A channel that is full for the day does not count:
+    that says nothing about the video. One email either way."""
+    full, used = "daily posting limit" in why, (item_id, ch, "retried", str(r.get("fingerprint")))
+    if not full and used in warned:
+        _log("set_aside", item=item_id, channel=ch, error=why[:300])
+        alert(f"{ch}: a video failed twice and was set aside", f"{item_id}\n{why[:300]}\n"
+              "The next videos go on. To try it again: Undo it on the board, then approve it.")
+        return False
+    warned.add((item_id, ch, "again"))
+    if not full:
+        warned.add(used)
+    _log("requeued", item=item_id, channel=ch, error=why[:300])
+    mail_once(warned, ch, "full" if full else item_id, now, f"{ch}: posting failed, it is tried again",
+              f"{item_id}\n{why[:300]}\nIt goes out next on this channel; the ones after it move back.")
+    return True
+
+
+def mail_once(warned, ch: str, what: str, now: datetime, subject: str, body: str) -> None:
+    """At most one email a day about the same thing on one channel."""
+    key = (ch, what, now.astimezone(ET).date().isoformat())
+    if key not in warned:
+        warned.add(key)
+        alert(subject, body)
+
+
+def make_room(backs: dict, items: list[dict], receipts: dict, ch: str, cfg: Settings, now: datetime) -> str:
+    """The channel's next time, for a video that failed. Those queued before the first free slot move
+    back one each, the last one first, so no two ever share a time and a stop halfway leaves a gap,
+    not a double. Buffer is asked first: a post may have been moved there by hand, or be a draft."""
+    today = now.astimezone(ET).date().isoformat()
+    live = {i["item_id"] for i in items if i.get("day") == today and not i["item_id"].startswith("reflex:intro:")}
+    line = []
+    for item_id, c in receipts["items"].items():
+        r = c.get(ch)
+        if not r or r["status"] != "scheduled" or r["via"] == "postiz" or r.get("back"):
+            continue
+        if r["via"] == "buffer":
+            p = backs["buffer"].post(r["post_id"])
+            if p["status"] != "scheduled" or not p.get("dueAt"):
+                continue
+            due = datetime.fromisoformat(p["dueAt"])
+            r.update(due=_iso(due), at=due.isoformat())
+        if item_id not in live:
+            line.append(r)
+    _write("receipts.json", receipts)
+    free = next_slot(cfg.slots[ch], {c[ch]["due"] for c in receipts["items"].values() if c.get(ch, {}).get("due")}, now)
+    for r in sorted(line, key=lambda r: r["due"], reverse=True):
+        if not now + MIN_LEAD <= datetime.fromisoformat(r["due"]) < datetime.fromisoformat(free):
+            continue
+        old = r["due"]
+        if r["via"] == "buffer":
+            backs["buffer"].move(r["post_id"], free)
+        r.update(due=free, at=free.replace(".000Z", "+00:00"))
+        _write("receipts.json", receipts)
+        _log("moved_back", channel=ch, due=free, was=old)
+        free = old
+    return free
 
 
 def _stuck(r: dict, ch: str) -> str:
@@ -837,7 +938,7 @@ def _stuck(r: dict, ch: str) -> str:
         return f"check {who}: it may be {'posted' if r['via'] == 'direct' else 'queued'} there, so it is not sent again ({why})"
     if r["post_id"]:
         return f"failed while publishing, not posted again: {why}"
-    return f"{who} refused it: {why}. Undo the approval, then approve the new text"
+    return f"{who} refused it twice: {why}. Undo the approval, then approve it again (with a new text if that was the reason)"
 
 
 def _drop(receipts: dict, item_id: str, ch: str) -> None:
@@ -898,7 +999,7 @@ def _sync(backs: dict, warned, cfg: Settings) -> None:
     try:
         queue_new(backs, items, receipts, _now(), warned, cfg, problems)
         if STORE:
-            publish_due(backs, receipts, cfg, problems)
+            publish_due(backs, receipts, cfg, problems, warned)
     finally:                                    # rebuilt on every pass: solved ones drop out
         for i in items:
             for ch, r in receipts["items"].get(i["item_id"], {}).items():
