@@ -617,6 +617,14 @@ def follow_up(backs: dict, receipts: dict, now: datetime, warned) -> None:
                     alert(f"{ch}: video still not published", f"{item_id}\nStatus: {p['status']}")
 
 
+def paused_now(ch: str) -> bool:
+    """Read again just before a post is made: the switch may have changed during the upload."""
+    if not STORE:
+        return False
+    off = STORE.paused()
+    return off is None or ch in off
+
+
 def pause(backs: dict, receipts: dict, paused: set[str], now: datetime, warned) -> None:
     """Channels the owner paused: what still waits there is taken out of Buffer and its receipt dropped,
     so the video is simply not sent yet and gets the next free time once the channel is on again."""
@@ -793,6 +801,9 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
             if not fresh or problem(fresh, ch) or fingerprint(fresh, ch) != mark:
                 _log("changed_before_sending", item=item["item_id"], channel=ch)
                 continue
+            if paused_now(ch):
+                _log("paused_before_sending", item=item["item_id"], channel=ch)
+                break
             now = _now()                        # one clock for text and time: midnight may have passed
             try:
                 due, moves = (plan_room(backs, items, receipts, ch, cfg, now) if again
@@ -919,6 +930,10 @@ def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict, warn
             continue
         if not current():
             _log("changed_before_sending", item=item_id, channel=ch)
+            continue
+        if paused_now(ch):
+            _log("paused_before_sending", item=item_id, channel=ch)
+            stop.add(ch)
             continue
         r["status"] = "creating"
         _write("receipts.json", receipts)

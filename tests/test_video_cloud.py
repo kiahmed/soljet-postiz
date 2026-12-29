@@ -23,7 +23,7 @@ def msg(n=1, event="video_approved", at="2026-12-23T15:00:00.000001Z", clip=URI,
 
 
 class Blob:
-    def __init__(self, w, name): self.w, self.name, self.size, self.generation = w, name, 5, 1
+    def __init__(self, w, name): self.w, self.name, self.size, self.generation = w, name, 5, w.gen if name == v.PAUSED else 1
     def download_to_filename(self, p): Path(p).write_bytes(b"x")
     def delete(self): self.w.deleted.append(self.name)
     def download_as_bytes(self): return self.w.control
@@ -34,7 +34,7 @@ class World:
     """The few SQL statements video_cloud uses, on a dict."""
     def __init__(self, mp):
         self.rows, self.marks, self.deleted, self.status, self.mails = {}, set(), [], {}, []
-        self.control = None
+        self.control, self.gen = None, 1
         self.locked, self.missing, self.buf, self.now, self.down = False, False, Fake(), WED, False
         mp.setenv("GTM_VIDEO_BUCKET", "b")
         mp.setattr(v, "_sql", self.sql)
@@ -52,7 +52,9 @@ class World:
             return Blob(self, name) if self.control is not None else None
         return None if self.missing else Blob(self, name)
 
-    def pause(self, *chans): self.control = json.dumps({"schema": "gtm.channels/v1", "at": "t", "paused": list(chans)}).encode()
+    def pause(self, *chans):
+        self.gen += 1
+        self.control = json.dumps({"schema": "gtm.channels/v1", "at": "t", "paused": list(chans)}).encode()
     # connection holding the lock
     def __enter__(self): return self
     def __exit__(self, *a): return False
@@ -416,3 +418,38 @@ def test_the_two_minutes_are_counted_when_buffer_has_answered(w, monkeypatch):
 def test_only_the_accounts_plan_makes_a_channel_wait():
     assert g.NOT_IN_PLAN.search("InvalidInputError: Automatic publishing to YouTube is not available on the Free plan right now.")
     assert not g.NOT_IN_PLAN.search("Videos over 60 seconds: upgrade your plan")
+
+
+def test_a_pause_during_the_upload_stops_that_video(w):
+    w.buf.on_upload = lambda: w.pause("tiktok")
+    v.handle(msg())
+    assert not w.buf.created and not w.receipt() and not w.mails
+    assert w.status["status/channels.json"]["paused"] == ["tiktok"]     # the pass looked once more
+    w.buf.on_upload = None
+    w.pause()
+    v.tick()
+    assert len(w.buf.created) == 1
+
+
+def test_a_pause_list_that_breaks_during_the_upload_stops_that_video(w):
+    def broken(): w.control = b"{"
+    w.buf.on_upload = broken
+    v.handle(msg())
+    assert not w.buf.created and not w.receipt()
+
+
+def test_a_pause_while_the_post_is_being_made_is_applied_by_the_same_pass(w, monkeypatch):
+    w.buf.state.update(status="scheduled", dueAt=SAT_5PM)
+    create = w.buf.create
+
+    def slow(inp):
+        w.pause("tiktok")
+        return create(inp)
+    monkeypatch.setattr(w.buf, "create", slow)
+    v.handle(msg())
+    assert len(w.buf.created) == 1 and w.buf.deleted == ["p1"] and not w.receipt()
+
+
+def test_an_unreachable_bucket_does_not_stop_the_version_check(w, monkeypatch):
+    monkeypatch.setattr(v, "_bucket", lambda: (_ for _ in ()).throw(OSError("down")))
+    assert v._version()[1] is None

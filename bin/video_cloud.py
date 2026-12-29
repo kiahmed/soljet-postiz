@@ -139,7 +139,8 @@ class Store:
         except Exception as e:  # noqa: BLE001
             g._log("paused_unreadable", error=f"{type(e).__name__}: {str(e)[:200]}")
             return None
-        self.off = {"at": data.get("at"), "paused": sorted(set(off))}
+        if self.off is None:                    # what this pass started with is what it reports
+            self.off = {"at": data.get("at"), "paused": sorted(set(off))}
         return set(off)
 
     def clip_problem(self, item: dict) -> str | None:
@@ -225,8 +226,15 @@ def save(raw: dict) -> str:
     return "saved" if n else "older"
 
 
-def _version() -> str | None:
-    return _sql(f"select max(meta->>'seen_at') from poster_dedupe.posted where {_ME}", (), fetch=True)[0][0]
+def _version() -> tuple:
+    """Changes when a video arrives or a channel is paused or switched on: then the pass looks once more."""
+    try:
+        blob = _bucket().get_blob(PAUSED)
+        switch = blob.generation if blob else None
+    except Exception as e:  # noqa: BLE001 - the pass itself reads the list, and stops when it can't
+        g._log("switch_version_failed", error=type(e).__name__)
+        switch = None
+    return _sql(f"select max(meta->>'seen_at') from poster_dedupe.posted where {_ME}", (), fetch=True)[0][0], switch
 
 
 _HERE = threading.Lock()

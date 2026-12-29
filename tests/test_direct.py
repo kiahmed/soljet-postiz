@@ -508,3 +508,15 @@ def test_a_paused_direct_channel_posts_nothing_then_goes_on(w):
     w.now = datetime.fromisoformat(w.r()["due"])
     v.tick()
     assert len(w.own.posts) == 1 and w.r()["status"] == "published"
+
+
+def test_a_direct_channel_paused_during_the_upload_posts_nothing(w, monkeypatch):
+    w.send()
+    w.now, upload = DUE, w.own.upload
+
+    def slow(*a):
+        w.pause("x")
+        return upload(*a)
+    monkeypatch.setattr(w.own, "upload", slow)
+    v.tick()
+    assert w.own.uploads == 1 and not w.own.posts and not w.r() and not w.mails
