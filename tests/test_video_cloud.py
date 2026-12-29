@@ -26,6 +26,7 @@ class Blob:
     def __init__(self, w, name): self.w, self.name, self.size, self.generation = w, name, 5, 1
     def download_to_filename(self, p): Path(p).write_bytes(b"x")
     def delete(self): self.w.deleted.append(self.name)
+    def download_as_bytes(self): return self.w.control
     def upload_from_string(self, s, content_type): self.w.status[self.name] = json.loads(s)
 
 
@@ -33,6 +34,7 @@ class World:
     """The few SQL statements video_cloud uses, on a dict."""
     def __init__(self, mp):
         self.rows, self.marks, self.deleted, self.status, self.mails = {}, set(), [], {}, []
+        self.control = None
         self.locked, self.missing, self.buf, self.now, self.down = False, False, Fake(), WED, False
         mp.setenv("GTM_VIDEO_BUCKET", "b")
         mp.setattr(v, "_sql", self.sql)
@@ -45,7 +47,12 @@ class World:
         mp.setattr(g, "settings", lambda: g.Settings({**RAW, "GTM_VIDEO_CLEANUP_HOURS": "0"}))
     # bucket
     def blob(self, name, generation=None): return Blob(self, name)
-    def get_blob(self, name): return None if self.missing else Blob(self, name)
+    def get_blob(self, name):
+        if name == v.PAUSED:
+            return Blob(self, name) if self.control is not None else None
+        return None if self.missing else Blob(self, name)
+
+    def pause(self, *chans): self.control = json.dumps({"schema": "gtm.channels/v1", "at": "t", "paused": list(chans)}).encode()
     # connection holding the lock
     def __enter__(self): return self
     def __exit__(self, *a): return False
@@ -281,3 +288,81 @@ def test_held_channels_are_released_by_undo_and_approve_without_posting_the_othe
     send("2026-12-26T15:00:05Z")
     assert len(w.buf.created) == 2 and w.receipt()["status"] == "scheduled" and not w.buf.deleted
     assert w.rows["video:reflex:clip:1"][1]["receipts"]["x"]["url"] == "https://x.com/1"
+
+
+def test_a_paused_channel_sends_nothing_and_goes_on_later(w):
+    w.buf.state.update(status="scheduled", dueAt=SAT_5PM)
+    v.handle(msg())
+    w.pause("tiktok")
+    v.tick()
+    v.handle(msg(2))
+    assert w.buf.deleted == ["p1"] and len(w.buf.created) == 1 and not w.receipt() and not w.receipt(2)
+    assert w.status["status/channels.json"]["paused"] == ["tiktok"]
+    assert w.status["status/channels.json"]["still_waiting_there"] == {"tiktok": 0}
+    assert not w.mails and not w.deleted and w.status["status/problems.json"]["items"] == {}
+    w.pause()
+    v.tick()
+    v.tick()
+    assert len(w.buf.created) == 3 and w.receipt()["due"] != w.receipt(2)["due"]
+
+
+@pytest.mark.parametrize("status,due,out", [("draft", SAT_5PM, True), ("draft", "2026-12-20T10:00:00.000Z", True),
+                                            ("scheduled", SAT_5PM, True), ("sending", SAT_5PM, False), ("sent", SAT_5PM, False)])
+def test_pausing_takes_out_drafts_and_waiting_posts_but_never_one_that_is_going_out(w, status, due, out):
+    v.handle(msg())
+    w.buf.state.update(status=status, dueAt=due, externalLink=None, sentAt=None)
+    w.pause("tiktok")
+    v.tick()
+    assert (w.buf.deleted == ["p1"]) is out and (w.receipt() is None) is out
+
+
+def test_a_post_due_this_minute_is_left_and_recorded(w):
+    v.handle(msg())
+    w.now = datetime.fromisoformat(SAT_5PM) - timedelta(minutes=1)
+    w.buf.state.update(status="scheduled", dueAt=SAT_5PM)
+    w.pause("tiktok")
+    v.tick()
+    assert not w.buf.deleted
+    w.now += timedelta(minutes=5)
+    w.buf.state.update(status="sent", externalLink="u", sentAt=SAT_5PM)
+    v.tick()
+    w.pause()
+    v.tick()
+    assert w.receipt()["status"] == "published" and len(w.buf.created) == 1
+
+
+def test_a_post_that_cannot_be_paused_is_mailed_once_and_tried_again(w):
+    w.buf.state.update(status="scheduled", dueAt=SAT_5PM)
+    v.handle(msg())
+    w.buf.raise_delete = RuntimeError("down")
+    w.pause("tiktok")
+    v.tick()
+    v.tick()
+    assert w.mails == ["tiktok: a post could not be paused"] and w.receipt()["status"] == "scheduled"
+    w.buf.raise_delete = None
+    v.tick()
+    assert not w.receipt()
+
+
+@pytest.mark.parametrize("bad", [b"{", b"[]", b'{"schema": "x", "paused": []}', b'{"schema": "gtm.channels/v1", "paused": ["tictoc"]}',
+                                 b'{"schema": "gtm.channels/v1", "paused": "tiktok"}'])
+def test_an_unreadable_pause_list_sends_nothing_new_and_deletes_nothing(w, bad):
+    v.handle(msg())
+    w.control = bad
+    v.handle(msg(2))
+    v.tick()
+    assert len(w.buf.created) == 1 and not w.buf.deleted and w.receipt()["status"] == "scheduled"
+    assert w.mails == ["the list of paused channels can't be read"]
+
+
+def test_videos_set_aside_because_of_buffers_plan_come_back(w):
+    v.handle(msg())
+    w.rows["video:reflex:clip:1"][1]["receipts"]["tiktok"].update(status="failed", post_id=None, error=(
+        "InvalidInputError: Automatic publishing to YouTube is not available on the Free plan right now."))
+    v.tick()
+    assert w.receipt()["status"] == "scheduled" and len(w.buf.created) == 2
+
+
+def test_the_switch_message_is_told_apart():
+    assert v.is_switch({"message": {"attributes": {"event": "channels"}}}) and not v.is_video({"message": {"attributes": {"event": "channels"}}})
+    assert not v.is_switch(msg()) and not v.is_switch({}) and not v.is_switch(None)

@@ -52,6 +52,7 @@ COVERS = ("tiktok", "instagram_reels")          # where Buffer can choose the co
 COVER_MS, MAX_COVER_MS = 1500, 60_000
 MIN_LEAD = timedelta(minutes=10)      # never aim at a slot closer than this
 LIVE_LEAD = timedelta(minutes=2)      # same, for a live video
+PAUSE_LEAD = timedelta(minutes=2)     # a post due sooner than this is left to go out
 MAX_QUEUED = 10                       # Buffer free plan, per channel
 LIVE_ROOM = 2                         # of those, kept free for live videos
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -616,6 +617,30 @@ def follow_up(backs: dict, receipts: dict, now: datetime, warned) -> None:
                     alert(f"{ch}: video still not published", f"{item_id}\nStatus: {p['status']}")
 
 
+def pause(backs: dict, receipts: dict, paused: set[str], now: datetime, warned) -> None:
+    """Channels the owner paused: what still waits there is taken out of Buffer and its receipt dropped,
+    so the video is simply not sent yet and gets the next free time once the channel is on again."""
+    for item_id, chans in list(receipts["items"].items()):
+        for ch, r in list(chans.items()):
+            if ch not in paused or r["status"] != "scheduled":
+                continue
+            if r["via"] != "direct":            # a direct one is only a plan
+                try:
+                    p = backs[r["via"]].post(r["post_id"])
+                    due = datetime.fromisoformat(p.get("dueAt") or r["at"])
+                    if p["status"] not in ("scheduled", "draft") or p["status"] == "scheduled" and due <= now + PAUSE_LEAD:
+                        continue                # out, or going out this minute: follow_up records it
+                    backs[r["via"]].delete(r["post_id"])
+                except Exception as e:  # noqa: BLE001
+                    if "Post not found" not in str(e):      # tried again on the next pass
+                        _log("pause_failed", item=item_id, channel=ch, error=str(e)[:200])
+                        mail_once(warned, ch, "pause", now, f"{ch}: a post could not be paused",
+                                  f"{item_id}\n{str(e)[:200]}\nIt may still go out at {r['at']}. It is tried again.")
+                        continue
+            _drop(receipts, item_id, ch)
+            _log("paused", item=item_id, channel=ch)
+
+
 def cancel_undone(backs: dict, items: list[dict], receipts: dict, now: datetime, cfg: Settings) -> None:
     """Approval undone, or the item changed: take the queued post out of Buffer."""
     by_id = {i["item_id"]: i for i in items}
@@ -663,7 +688,7 @@ def cancel_undone(backs: dict, items: list[dict], receipts: dict, now: datetime,
 
 
 def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, warned: set, cfg: Settings,
-              problems: dict) -> None:
+              problems: dict, paused: set[str] = frozenset()) -> None:
     """`problems` is filled with {item_id: {channel: why}} for each approved video that is stuck now."""
     accounts: dict[str, tuple] = {}
     seen: dict = {}
@@ -678,6 +703,8 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
             alert("approved video can't be posted", item["item_id"] + "\n"
                   + "\n".join(f"{ch}: {p}" for ch, p in why.items()))
     for ch in cfg.channels:
+        if ch in paused:
+            continue
         via = via_of(ch, cfg)
         line = candidates(items, ch, receipts)
         failed = {i["item_id"] for i in line if (i["item_id"], ch, "again") in warned}
@@ -831,11 +858,11 @@ def _text(item: dict, ch: str) -> str:
     return "\n\n".join(c[k] for k in ("title", "text", "description") if c.get(k))
 
 
-def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict, warned) -> None:
+def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict, warned, paused: set[str] = frozenset()) -> None:
     """Direct channels: upload and post what is due now. The receipt is saved as "creating"
     before the post is made, so a crash or an unclear answer never leads to a second one."""
     waiting = sorted((r["due"], item_id, ch) for item_id, c in receipts["items"].items() for ch, r in c.items()
-                     if r["via"] == "direct" and r["status"] == "scheduled"
+                     if r["via"] == "direct" and r["status"] == "scheduled" and ch not in paused
                      and datetime.fromisoformat(r["at"]) <= _now() + DUE_LEAD)
     stop: set[str] = set()                      # a channel that says no to one is left alone until the next pass
     for _, item_id, ch in waiting:
@@ -1062,16 +1089,24 @@ def sync(backs: dict, warned: set, cfg: Settings) -> None:
 def _sync(backs: dict, warned, cfg: Settings) -> None:
     receipts = _read("receipts.json", {"schema": "soljet.gtm_receipts/v1", "items": {}})
     for item_id, ch in [(i, ch) for i, c in receipts["items"].items() for ch, r in c.items()
-                        if r["status"] == "failed" and not r["post_id"] and str(r.get("error")).startswith(LIMIT)]:
-        _drop(receipts, item_id, ch)            # refused for that day only
+                        if r["status"] == "failed" and not r["post_id"]
+                        and (str(r.get("error")).startswith(LIMIT) or NOT_IN_PLAN.search(str(r.get("error"))))]:
+        _drop(receipts, item_id, ch)            # refused for that day only, or for the account: not the video
+    paused = STORE.paused() if STORE else set()
+    if paused is None:                          # the list can't be read: send nothing rather than too much
+        mail_once(warned, "all channels", "pause list", _now(), "the list of paused channels can't be read",
+                  "Nothing new is sent to any channel until it can. Posts already waiting in Buffer still go out.")
+        paused = set(cfg.channels)
+    else:
+        pause(backs, receipts, paused, _now(), warned)
     follow_up(backs, receipts, _now(), warned)
     items = load_feed()
     cancel_undone(backs, items, receipts, _now(), cfg)
     problems: dict = {}
     try:
-        queue_new(backs, items, receipts, _now(), warned, cfg, problems)
+        queue_new(backs, items, receipts, _now(), warned, cfg, problems, paused)
         if STORE:
-            publish_due(backs, receipts, cfg, problems, warned)
+            publish_due(backs, receipts, cfg, problems, warned, paused)
     finally:                                    # rebuilt on every pass: solved ones drop out
         for i in items:
             for ch, r in receipts["items"].get(i["item_id"], {}).items():

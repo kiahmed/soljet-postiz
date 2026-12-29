@@ -864,6 +864,10 @@ def build_app(tier, dedupe, *, mode, dry_run):
             return "", 204 if not video_cloud.enabled() or drafts.handle(raw) else 503
         if inbox.is_fetch(raw):                 # GTM's board asks for new comments
             return "", 204 if not video_cloud.enabled() or inbox.handle(raw) else 503
+        if video_cloud.is_switch(raw):          # a channel was paused or switched on again on GTM's board
+            if video_cloud.enabled():
+                video_cloud.tick(wait_s=90)
+            return "", 204
         if video_cloud.is_video(raw):           # GTM's videos share Reflex's topic
             if not video_cloud.enabled():
                 _log("video_ignored", reason="GTM_VIDEO_BUCKET unset")

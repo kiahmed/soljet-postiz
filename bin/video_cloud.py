@@ -26,6 +26,7 @@ from pathlib import Path
 from bin import gtm_buffer_poster as g
 
 PASS_S = 420                        # one request's work, inside Cloud Run's 600 s
+PAUSED = "control/channels.json"
 CLIP = re.compile(r"reflex/[\w.-]+/clip\.mp4")
 ITEM_ID = re.compile(r"reflex:[\w:.-]{1,150}")
 _ME = "product = 'reflex' and dedupe_key like 'video:%%'"
@@ -81,6 +82,7 @@ class Store:
         self.news: dict[str, dict] = {}
         self.saved: dict[str, dict] = {}        # item_id -> receipts as they are in the database
         self.file: tuple[str, Path] | None = None
+        self.off: dict | None = None            # the paused channels this pass worked with
         self.problems: dict | None = None       # approved videos that are stuck, for GTM's board
 
     def seconds_left(self) -> float:
@@ -124,6 +126,21 @@ class Store:
                     (json.dumps(new), f"video:{i}", json.dumps(self.saved.get(i, {})))) != 1:
                 raise RuntimeError(f"receipt not saved for {i}: missing, or changed by another pass")
             self.saved[i] = json.loads(json.dumps(new))
+
+    def paused(self) -> set[str] | None:
+        """Channels switched off on GTM's board (control/channels.json, written by GTM), read on every
+        pass: no redeploy. No file = none. None = it can't be read."""
+        try:
+            blob = _bucket().get_blob(PAUSED)
+            data = json.loads(blob.download_as_bytes()) if blob else {"schema": "gtm.channels/v1", "paused": []}
+            off = data["paused"]
+            if data["schema"] != "gtm.channels/v1" or not isinstance(off, list) or set(off) - set(g.CHANNELS):
+                raise ValueError("not a list of channels")
+        except Exception as e:  # noqa: BLE001
+            g._log("paused_unreadable", error=f"{type(e).__name__}: {str(e)[:200]}")
+            return None
+        self.off = {"at": data.get("at"), "paused": sorted(set(off))}
+        return set(off)
 
     def clip_problem(self, item: dict) -> str | None:
         size = item["media"].get("size")
@@ -234,6 +251,11 @@ def _pass(end: float):
                 publish_status("receipts.json", {"schema": "soljet.gtm_receipts/v1", "items": store.saved})
                 if store.problems is not None:
                     publish_status("problems.json", store.problems)
+                if store.off is not None:       # so the board can show that the switch has arrived
+                    left = {ch: sum(c.get(ch, {}).get("status") == "scheduled" for c in store.saved.values())
+                            for ch in store.off["paused"]}
+                    publish_status("channels.json", {"schema": "soljet.gtm_channels/v1", "applied_at": datetime.now(
+                        timezone.utc).isoformat(timespec="seconds"), **store.off, "still_waiting_there": left})
                 from bin import posts_status
                 posts_status.videos(store.saved)
             return before
@@ -259,6 +281,12 @@ def run() -> str:
             return "busy"
         if _version() == before or end - time.monotonic() < 150:
             return "done"
+
+
+def is_switch(raw) -> bool:
+    """GTM changed control/channels.json: apply it now instead of at the next half hour."""
+    msg = raw.get("message") if isinstance(raw, dict) else None
+    return isinstance(msg, dict) and (msg.get("attributes") or {}).get("event") == "channels"
 
 
 def is_video(raw) -> bool:

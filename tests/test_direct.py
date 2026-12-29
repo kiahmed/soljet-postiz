@@ -494,3 +494,17 @@ def test_posts_json(monkeypatch):
     posts = json.loads(files[ps.POSTS])["posts"]
     assert [p["id"] for p in posts] == ["sig1:x", "reflex:signal:1:x"] and files["posts/sig1.png"]
     assert posts[0]["image"] == "gs://b/posts/sig1.png" and posts[1]["platform_id"] == "p"
+
+
+def test_a_paused_direct_channel_posts_nothing_then_goes_on(w):
+    w.send()
+    w.pause("x")
+    w.now = DUE
+    v.tick()
+    v.tick()
+    assert not w.own.posts and not w.r() and not w.mails
+    w.pause()
+    v.tick()
+    w.now = datetime.fromisoformat(w.r()["due"])
+    v.tick()
+    assert len(w.own.posts) == 1 and w.r()["status"] == "published"
