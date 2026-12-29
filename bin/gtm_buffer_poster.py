@@ -628,11 +628,17 @@ def pause(backs: dict, receipts: dict, paused: set[str], now: datetime, warned) 
                 try:
                     p = backs[r["via"]].post(r["post_id"])
                     due = datetime.fromisoformat(p.get("dueAt") or r["at"])
-                    if p["status"] not in ("scheduled", "draft") or p["status"] == "scheduled" and due <= now + PAUSE_LEAD:
+                    if p["status"] not in ("scheduled", "draft") or p["status"] == "scheduled" and due <= _now() + PAUSE_LEAD:
                         continue                # out, or going out this minute: follow_up records it
+                    r["back"] = True            # saved first: only a post we took out ourselves goes back in line
+                    _write("receipts.json", receipts)
                     backs[r["via"]].delete(r["post_id"])
                 except Exception as e:  # noqa: BLE001
-                    if "Post not found" not in str(e):      # tried again on the next pass
+                    if "Post not found" in str(e):
+                        if not r.get("back"):   # the owner removed it, maybe after posting it by hand: leave it
+                            _log("pause_not_found", item=item_id, channel=ch)
+                            continue
+                    else:                       # tried again on the next pass
                         _log("pause_failed", item=item_id, channel=ch, error=str(e)[:200])
                         mail_once(warned, ch, "pause", now, f"{ch}: a post could not be paused",
                                   f"{item_id}\n{str(e)[:200]}\nIt may still go out at {r['at']}. It is tried again.")
@@ -946,7 +952,7 @@ UNCLEAR = re.compile(r"no reason given|tim(e|ed)[ -]?out|may (already )?(have|be
                      r"|internal|server|gateway|network|unavailable|socket|econn|connection (was |is )?(reset|closed|refused"
                      r"|lost|aborted|error|failed)|\b5\d\d\b", re.I)
 # Buffer about the account, not the video: YouTube is off for its Free plan (since 2026-12-29)
-NOT_IN_PLAN = re.compile(r"on the free plan|upgrade your plan", re.I)
+NOT_IN_PLAN = re.compile(r"automatic publishing\b.{0,40}\bnot available", re.I)
 NO_MEDIA = "could not process the media"         # X or LinkedIn about the video itself, before any post
 
 

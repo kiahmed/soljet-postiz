@@ -366,3 +366,53 @@ def test_videos_set_aside_because_of_buffers_plan_come_back(w):
 def test_the_switch_message_is_told_apart():
     assert v.is_switch({"message": {"attributes": {"event": "channels"}}}) and not v.is_video({"message": {"attributes": {"event": "channels"}}})
     assert not v.is_switch(msg()) and not v.is_switch({}) and not v.is_switch(None)
+
+
+def not_found(*a): raise g.Rejected("Post not found")
+
+
+def test_one_the_owner_removed_from_buffer_is_not_queued_again_after_a_pause(w, monkeypatch):
+    v.handle(msg())                             # posted by hand, then deleted in Buffer by the owner
+    monkeypatch.setattr(w.buf, "post", not_found)
+    w.pause("tiktok")
+    v.tick()
+    w.pause()
+    v.tick()
+    assert len(w.buf.created) == 1 and w.receipt()["post_id"] == "p1"
+
+
+@pytest.mark.parametrize("still_paused", [True, False])
+def test_a_delete_whose_answer_is_lost_ends_with_one_post(w, monkeypatch, still_paused):
+    w.buf.state.update(status="scheduled", dueAt=SAT_5PM)
+    v.handle(msg())
+    post, w.buf.raise_delete = w.buf.post, TimeoutError("lost")
+    w.pause("tiktok")
+    v.tick()
+    w.buf.raise_delete = None
+    monkeypatch.setattr(w.buf, "post", lambda pid: not_found() if pid == "p1" else post(pid))
+    if still_paused:
+        v.tick()
+        assert not w.receipt()
+    w.pause()
+    w.now = datetime.fromisoformat(SAT_5PM) + timedelta(minutes=5)
+    v.tick()
+    v.tick()
+    assert len(w.buf.created) == 2 and w.receipt()["post_id"] == "p2"
+
+
+def test_the_two_minutes_are_counted_when_buffer_has_answered(w, monkeypatch):
+    v.handle(msg())
+    w.now = datetime.fromisoformat(SAT_5PM) - timedelta(minutes=3)
+
+    def slow(pid):
+        w.now += timedelta(seconds=100)
+        return {"status": "scheduled", "dueAt": SAT_5PM, "externalLink": None, "sentAt": None, "error": None}
+    monkeypatch.setattr(w.buf, "post", slow)
+    w.pause("tiktok")
+    v.tick()
+    assert not w.buf.deleted and w.receipt()["status"] == "scheduled"
+
+
+def test_only_the_accounts_plan_makes_a_channel_wait():
+    assert g.NOT_IN_PLAN.search("InvalidInputError: Automatic publishing to YouTube is not available on the Free plan right now.")
+    assert not g.NOT_IN_PLAN.search("Videos over 60 seconds: upgrade your plan")
