@@ -682,6 +682,10 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
         line = candidates(items, ch, receipts)
         failed = {i["item_id"] for i in line if (i["item_id"], ch, "again") in warned}
         line.sort(key=lambda i: i["item_id"] not in failed)     # one that failed goes first
+        if line and via == "buffer" and _plan_key(ch, now) in warned:
+            for i in line:
+                problems.setdefault(i["item_id"], {})[ch] = "waiting: Buffer's plan doesn't post to this channel by itself now"
+            continue
         for item in line:
             if STORE and STORE.seconds_left() < 120:
                 _log("out_of_time", note="the rest go in on the next pass")
@@ -794,6 +798,18 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                     problems.setdefault(item["item_id"], {})[ch] = f"waiting, it will keep trying: {str(e)[:200]}"
                     _log("daily_limit", item=item["item_id"], channel=ch, error=str(e)[:200])
                     break
+                if NOT_IN_PLAN.search(str(e)):  # says nothing about the video: all of them wait
+                    _drop(receipts, item["item_id"], ch)
+                    for i in line:
+                        problems.setdefault(i["item_id"], {})[ch] = f"waiting: {str(e)[:200]}"
+                    _log("not_in_plan", item=item["item_id"], channel=ch, error=str(e)[:200])
+                    warned.add(_plan_key(ch, now))
+                    week = "not in plan, week " + "-".join(map(str, now.astimezone(ET).isocalendar()[:2]))
+                    if (ch, week) not in warned:
+                        warned.add((ch, week))
+                        alert(f"{ch}: Buffer's plan doesn't post there now", f"{str(e)[:300]}\n{len(line)} videos wait, none is lost. "
+                              "They go out again when Buffer allows it.")
+                    break
                 if back_in_line(item["item_id"], ch, r, str(e), warned, now):
                     _drop(receipts, item["item_id"], ch)
                     problems.setdefault(item["item_id"], {})[ch] = f"refused, tried once more: {str(e)[:200]}"
@@ -902,6 +918,8 @@ LIMIT = "LimitReachedError"                     # Buffer's answer when a channel
 UNCLEAR = re.compile(r"no reason given|tim(e|ed)[ -]?out|may (already )?(have|be)|still processing|unknown|unexpected"
                      r"|internal|server|gateway|network|unavailable|socket|econn|connection (was |is )?(reset|closed|refused"
                      r"|lost|aborted|error|failed)|\b5\d\d\b", re.I)
+# Buffer about the account, not the video: YouTube is off for its Free plan (since 2026-12-29)
+NOT_IN_PLAN = re.compile(r"on the free plan|upgrade your plan", re.I)
 NO_MEDIA = "could not process the media"         # X or LinkedIn about the video itself, before any post
 
 
@@ -909,7 +927,7 @@ def back_in_line(item_id: str, ch: str, r: dict, why: str, warned, now: datetime
     """The channel said no and nothing was posted. The first time the video goes back in line, ahead of
     the others; the second time it is set aside. A channel that is full for the day does not count:
     that says nothing about the video. One email either way."""
-    full, used = "daily posting limit" in why, (item_id, ch, "retried", str(r.get("fingerprint")))
+    full, used = "daily posting limit" in why or bool(NOT_IN_PLAN.search(why)), (item_id, ch, "retried", str(r.get("fingerprint")))
     if not full and used in warned:
         _log("set_aside", item=item_id, channel=ch, error=why[:300])
         alert(f"{ch}: a video failed twice and was set aside", f"{item_id}\n{why[:300]}\n"
@@ -922,6 +940,12 @@ def back_in_line(item_id: str, ch: str, r: dict, why: str, warned, now: datetime
     mail_once(warned, ch, "full" if full else item_id, now, f"{ch}: posting failed, it is tried again",
               f"{item_id}\n{why[:300]}\nIt goes out next on this channel; the ones after it move back.")
     return True
+
+
+def _plan_key(ch: str, now: datetime) -> tuple:
+    """A channel Buffer's plan doesn't post to is asked again every six hours, not on every pass."""
+    t = now.astimezone(ET)
+    return ch, "not in plan", f"{t.date().isoformat()}-{t.hour // 6}"
 
 
 def mail_once(warned, ch: str, what: str, now: datetime, subject: str, body: str) -> None:

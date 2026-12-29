@@ -523,6 +523,43 @@ def test_a_failed_post_that_cannot_be_deleted_is_not_queued_again_until_it_is(e)
     assert e.buf.deleted == ["p1"] and len(e.buf.created) == 2 and e.receipt()["post_id"] == "p2"
 
 
+def test_a_channel_outside_buffers_plan_waits_and_uses_up_no_video(e):
+    e.buf.services.append(("youtube", "Reflex Trades"))
+    e.cfg = g.Settings({**RAW, "GTM_VIDEO_CHANNELS": "youtube_shorts,tiktok", "GTM_VIDEO_ONE_A_DAY": "youtube_shorts",
+                        "GTM_VIDEO_SLOTS_YOUTUBE_SHORTS": "daily 09:00"})
+    create, off = e.buf.create, [True]
+
+    def only_youtube_is_off(inp):
+        if off[0] and inp["channelId"] == "youtube":
+            asked.append(e.now)
+            raise g.Rejected("InvalidInputError: Automatic publishing to YouTube is not available on the Free plan right now. "
+                             "Use notification scheduling (Notify Me) instead, or upgrade your plan.")
+        return create(inp)
+    asked, e.buf.create = [], only_youtube_is_off
+    e.feed(signal(e, 1, day="2026-12-11"), signal(e, 2, day="2026-12-22", at="2026-12-23T14:00:00+00:00"))
+    for _ in range(96):                         # two days of passes
+        e.sync()
+        e.now += timedelta(minutes=30)
+    stuck = g._read("problems.json", {})["items"]
+    assert len(stuck) == 2 and all(p["youtube_shorts"].startswith("waiting") for p in stuck.values())
+    assert 8 <= len(asked) <= 9 and e.mails == ["youtube_shorts: Buffer's plan doesn't post there now"]
+    assert len(e.buf.created) == 2              # TikTok goes on
+    off[0] = False
+    e.now += timedelta(hours=6)
+    e.sync()
+    assert e.buf.created[-1]["channelId"] == "youtube" and g._read("problems.json", {})["items"] == {}
+
+
+def test_a_queued_post_that_fails_for_the_plan_uses_up_no_try(e):
+    e.feed(item(e.out, 1))
+    e.sync()
+    e.buf.state.update(status="error", error={"message": "Automatic publishing is not available on the Free plan right now."})
+    for _ in range(3):
+        e.now += timedelta(days=7)
+        e.sync()
+    assert len(e.buf.created) == 4 and not any("set aside" in m for m in e.mails)
+
+
 def test_any_other_failure_is_tried_once_more_then_set_aside(e):
     e.feed(item(e.out, 1))
     e.sync()
