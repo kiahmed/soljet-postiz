@@ -227,3 +227,21 @@ def test_only_the_right_channel_with_both_rights_is_kept(monkeypatch, scope, han
     else:
         with pytest.raises(PermissionError):
             login.finish({"client_id": "i", "client_secret": "s"}, "c", "v", handle)
+
+
+def test_the_boards_switch_works_with_our_app_too_and_buffer_gets_nothing(w):
+    w.send()
+    w.pause("youtube_shorts")
+    run(w, w.now + timedelta(days=2))
+    assert not w.own.posts and not w.r() and not w.mails
+    w.pause()
+    run(w, w.now + timedelta(days=2))
+    assert len(w.own.posts) == 1 and w.r()["status"] == "published" and w.r()["via"] == "direct" and not w.buf.created
+
+
+def test_the_live_config_posts_youtube_only_through_our_app(monkeypatch):
+    from src.lib.config_loader import load_tier
+    monkeypatch.setattr(g, "STORE", object())
+    cfg = g.Settings(load_tier("reflex").raw)
+    assert {c: g.via_of(c, cfg) for c in cfg.channels} == {
+        "tiktok": "buffer", "instagram_reels": "buffer", "youtube_shorts": "direct", "linkedin": "direct", "x": "direct"}
