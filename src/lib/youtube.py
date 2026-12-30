@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import time
+from urllib.parse import urlsplit
 
 import requests
 
@@ -52,6 +53,7 @@ class YouTube:
                        "grant_type": "refresh_token"}
         self.channel_id = channel_id
         self._token, self._until = "", 0.0
+        self.privacy: str | None = None         # of the last upload, as YouTube set it
 
     def _auth(self) -> dict:
         if not self._token or time.monotonic() > self._until:
@@ -81,6 +83,9 @@ class YouTube:
                                  json={"snippet": {"title": title, "description": description, "categoryId": category},
                                        "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False,
                                                   "containsSyntheticMedia": ai}}))
+        to = urlsplit(r.headers["Location"])
+        if to.scheme != "https" or not (to.hostname or "").endswith(".googleapis.com"):
+            raise RuntimeError("the upload address is not Google's")
         return r.headers["Location"]
 
     def send(self, session: str, clip: bytes, wait_s: float = 110) -> tuple[str, str]:
@@ -97,6 +102,7 @@ class YouTube:
                         "Content-Type": "video/mp4", "Content-Range": f"bytes {at}-{size - 1}/{size}"})
                 if r.status_code in (200, 201):
                     vid = r.json()["id"]
+                    self.privacy = (r.json().get("status") or {}).get("privacyStatus")
                     return vid, f"https://www.youtube.com/shorts/{vid}"
             except (requests.RequestException, ValueError, KeyError) as e:
                 lost = e
@@ -140,3 +146,7 @@ class Shorts:
         except Exception as e:  # noqa: BLE001 - no byte of the clip was sent, so there is no video
             raise Later(f"YouTube could not be reached ({type(e).__name__})") from None
         return self.yt.send(session, media)
+
+    def note(self) -> str | None:
+        """What the owner should know about the last post. It is up: never a reason to send it again."""
+        return None if self.yt.privacy in ("public", None) else f"YouTube set it to {self.yt.privacy}, so nobody can find it"

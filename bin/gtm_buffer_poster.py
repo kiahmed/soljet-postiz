@@ -944,7 +944,7 @@ def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict, warn
             _log("paused_before_sending", item=item_id, channel=ch)
             stop.add(ch)
             continue
-        more = {}
+        more, note = {}, None
         if ch == "youtube_shorts":
             more = {"category": YT_CATEGORIES[item["channels"][ch].get("category") or "Education"], "ai": item["ai_generated"]}
         r["status"] = "creating"
@@ -954,6 +954,8 @@ def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict, warn
             r.pop("error", None)
             r.update(status="published", post_id=pid, url=url, at=_now().isoformat(timespec="seconds"))
             _log("published", item=item_id, channel=ch, url=url, via="direct")
+            if ch == "youtube_shorts":
+                note = backs["direct"].platform(ch).note()
         except Later as e:
             r["status"] = "scheduled"
             later(str(e))
@@ -967,6 +969,10 @@ def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict, warn
         except Exception as e:  # noqa: BLE001 - it may be out: never retry
             r.update(status="unknown", error=said(e))
         _write("receipts.json", receipts)
+        if note and r["status"] == "published":     # its receipt is saved: it is not sent again
+            stop.add(ch)
+            _log("not_public", item=item_id, channel=ch, note=note)
+            alert(f"{ch}: a video is up but not public", f"{item_id}\n{r['url']}\n{note}. Change it in YouTube Studio. It is not sent again.")
         if r["status"] == "unknown":
             stop.add(ch)
             alert(f"{ch}: check {_who(r, ch)} for a video", f"{item_id}\n{r['error']}\nIt may be out; not sent again.")

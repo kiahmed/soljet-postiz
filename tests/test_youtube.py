@@ -46,7 +46,7 @@ def net(monkeypatch):
             if url == y.TOKEN:
                 return self.token
             self.calls.append(kw["json"])
-            a = self.start or R(200, {}, {"Location": "https://up/1"})
+            a = self.start or R(200, {}, {"Location": "https://www.googleapis.com/up/1"})
             if isinstance(a, Exception):
                 raise a
             return a
@@ -128,8 +128,9 @@ def test_another_channel_or_an_ended_login_uploads_nothing(net):
 
 # ----------------------------------------------------------------- in the queue
 class Own:
-    def __init__(self): self.posts, self.fail = [], None
+    def __init__(self): self.posts, self.fail, self.said = [], None, None
     def platform(self, ch): return self
+    def note(self): return self.said
     def upload(self, ch, clip, wait_s): return b"clip"
     def post(self, text, media, **kw):
         if self.fail:
@@ -245,3 +246,26 @@ def test_the_live_config_posts_youtube_only_through_our_app(monkeypatch):
     cfg = g.Settings(load_tier("reflex").raw)
     assert {c: g.via_of(c, cfg) for c in cfg.channels} == {
         "tiktok": "buffer", "instagram_reels": "buffer", "youtube_shorts": "direct", "linkedin": "direct", "x": "direct"}
+
+
+def test_a_video_youtube_made_private_is_mailed_and_not_sent_again(w):
+    w.send()
+    w.own.said = "YouTube set it to private, so nobody can find it"
+    w.now = datetime.fromisoformat(w.r()["due"])
+    run(w, w.now + timedelta(days=2))
+    assert len(w.own.posts) == 1 and w.r()["status"] == "published" and w.mails == ["youtube_shorts: a video is up but not public"]
+
+
+@pytest.mark.parametrize("status,note", [("public", None), (None, None), ("private", "YouTube set it to private, so nobody can find it")])
+def test_the_visibility_youtube_answers_with(net, status, note):
+    net.puts = [R(200, {"id": "V", **({"status": {"privacyStatus": status}} if status else {})})]
+    s = y.Shorts(K())
+    assert s.post("T\n\nD", CLIP, category="27", ai=False)[0] == "V" and s.note() == note
+
+
+@pytest.mark.parametrize("to", ["http://www.googleapis.com/x", "https://googleapis.com.evil.example/x", "https://evilgoogleapis.com/x"])
+def test_the_clip_only_goes_to_google(net, to):
+    net.start = R(200, {}, {"Location": to})
+    with pytest.raises(d.Later):
+        send()
+    assert len(net.calls) == 1
