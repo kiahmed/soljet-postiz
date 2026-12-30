@@ -150,6 +150,31 @@ make reflex-event EVENT='{"post_id":5}' MODE=now  # publish + posted=true
 - X posts no longer add a self-reply with the sign-up link (X's API bills a post with a link $0.20, a plain
   one $0.015). They end with "Sign-up link in bio". `REFLEX_X_LINK_REPLY="true"` brings the reply back.
 - `bin/gtm_buffer_poster.py` schedules the GTM platform's approved videos: TikTok, Instagram and YouTube
-  through Buffer, LinkedIn and X through Postiz. Timing, slots and cleanup: `GTM_VIDEO_*` in
+  through Buffer, LinkedIn and X directly (since 2026-12-25, no Postiz; `REFLEX_DIRECT_CHANNELS`). Timing, slots and cleanup: `GTM_VIDEO_*` in
   `products/facades/reflex_tier.config`. Runs in the cloud only (Cloud Run `reflex-poster`);
   `make gtm-buffer-check` shows the connected accounts.
+
+## 2026-12-29: pausing a channel, retries, Buffer's YouTube limit (videos only)
+
+Image posts to X and LinkedIn are not affected by any of this.
+
+**Pause a channel, no redeploy.** GTM's board writes `control/channels.json` in the video bucket
+(`{"schema": "gtm.channels/v1", "at": ..., "paused": [...]}`, always the full list; no file = all on) and
+publishes `event=channels` to Reflex's topic. The poster reads the list on every pass and again just before
+each post, and reports what it applied in `status/channels.json`.
+
+- A paused channel sends nothing. Its posts waiting in Buffer, drafts too, are taken out; the videos stay
+  approved and get the next free times once the channel is on. A post due within 2 minutes still goes out.
+- List can't be read or has an unknown name: nothing new goes to any channel, and an email is sent.
+- A video posted by hand must be marked as posted before its channel is switched on, or it goes out again.
+- State on 2026-12-29: tiktok, instagram_reels and youtube_shorts are paused.
+
+**Retries, every channel.** A clear refusal is tried once more, first in line; a second one sets the video
+aside (Undo + Approve on the board gives it a new try). An unclear answer is never repeated. Failures are
+mailed to `REFLEX_ALERT_TO` (password: Secret Manager `poster-smtp-password`).
+
+**YouTube.** One video a day at 9:00 AM ET. Since 2026-12-29 Buffer's Free plan doesn't post there by itself:
+the videos wait, Buffer is asked again every 6 hours, one email a week. Posting through our own YouTube app
+is planned, not built.
+
+**Clips** are deleted once posted on every channel, and in any case after 30 days (`ops/reflex/deploy.sh`).
