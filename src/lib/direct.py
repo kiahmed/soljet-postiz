@@ -21,7 +21,7 @@ from urllib.parse import quote
 
 import requests
 
-from src.lib.cloud_keys import LI_KEY, LI_ORG, LI_VERSION, X_KEYS, X_USER, Keys, MissingKey, oauth1
+from src.lib.cloud_keys import LI_KEY, LI_ORG, LI_VERSION, X_KEYS, X_USER, YT_LOGIN, Keys, MissingKey, oauth1
 
 X_API = "https://api.x.com/2/"
 LI_API = "https://api.linkedin.com/rest/"
@@ -179,7 +179,12 @@ class LinkedIn:
         return urn, f"https://www.linkedin.com/feed/update/{urn}"
 
 
-PLATFORMS = {"x": X, "linkedin": LinkedIn}
+def youtube(keys: Keys):
+    from src.lib.youtube import Shorts          # it uses this file's exceptions
+    return Shorts(keys)
+
+
+PLATFORMS = {"x": X, "linkedin": LinkedIn, "youtube_shorts": youtube}
 
 
 class Direct:
@@ -255,10 +260,21 @@ def check_x(keys: Keys, now: datetime) -> dict:
     return _state("ok")
 
 
+def check_youtube(keys: Keys, now: datetime) -> dict:
+    """This login has no end date; Google can still end it (password change, access removed)."""
+    from src.lib.youtube import LoginEnded
+    try:
+        youtube(keys).yt.ready()
+    except LoginEnded as e:
+        return _state("expired", f"YouTube no longer accepts the login; sign in again ({e})")
+    return _state("ok")
+
+
 def credentials(old: dict, now: datetime, login: dict | None = None) -> dict:
     """status/credentials.json. Asks a platform once a day, or when its key changed. Never holds a key."""
     out = {}
-    for ch, name, check in (("linkedin", LI_KEY, lambda k, n: check_linkedin(k, n, login)), ("x", X_KEYS[2], check_x)):
+    for ch, name, check in (("linkedin", LI_KEY, lambda k, n: check_linkedin(k, n, login)), ("x", X_KEYS[2], check_x),
+                            ("youtube_shorts", YT_LOGIN, check_youtube)):
         keys, was = Keys(), (old.get("channels") or {}).get(ch) or {}
         try:
             version = keys.version(name)

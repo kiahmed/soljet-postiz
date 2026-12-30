@@ -126,6 +126,7 @@ def login(scopes=d.LI_SCOPES, days=30, version="3"):
     (TimeoutError("SECRET-x"), login(), "unknown")])
 def test_linkedin_login_check(net, monkeypatch, answer, known, status):
     monkeypatch.setattr(d, "Keys", K)
+    monkeypatch.setattr(d, "check_youtube", lambda k, n: d._state("ok"))
     net.answers = [answer, R(data={"data": {"id": d.X_USER}}, headers={"x-access-level": "read-write"})]
     out = d.credentials({}, NOW, known)
     assert out["channels"]["linkedin"]["status"] == status and out["channels"]["x"]["status"] == "ok"

@@ -8,7 +8,7 @@
         tunnel-up tunnel-check tunnel-down \
         simmer-preflight simmer-e2e simmer-poster simmer-sub-local simmer-serve simmer-event simmer-deploy \
         matrix-preflight matrix-poster matrix-sub-local matrix-serve matrix-event matrix-deploy \
-        reflex-preflight reflex-poster reflex-sub-local reflex-serve reflex-event reflex-recap reflex-deploy reflex-linkedin-key reflex-x-key \
+        reflex-preflight reflex-poster reflex-sub-local reflex-serve reflex-event reflex-recap reflex-deploy reflex-linkedin-key reflex-x-key reflex-youtube-key \
         reddit-deploy \
         worktree-clean _notmain commit push pr ship
 
@@ -230,6 +230,9 @@ reflex-linkedin-key: ## After reconnecting LinkedIn in Postiz: give the cloud th
 
 reflex-x-key:       ## Only if X access was reset and reconnected in Postiz: give the cloud the new X keys
 	@$(PYTHON) ops/reflex/copy_keys.py --apply x
+
+reflex-youtube-key: ## Only if YouTube says the login ended: sign the Reflex channel in to our app again
+	@$(PYTHON) ops/youtube_login.py --handle @reflex_news_trades --store reflex-youtube-login
 
 # ---- Reflex backfill (one-off, 2026-12-18): unposted A/B signals -> LinkedIn --
 # A recap, then 6 posts/day (07:00-09:00 ET; day 1 starts now), straight to the

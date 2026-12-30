@@ -17,6 +17,10 @@ LI_ORG = "146668203"                        # the Reflex page
 LI_VERSION = "202611"                       # LinkedIn keeps a version for about a year
 X_KEYS = ("reflex-x-api-key", "reflex-x-api-secret", "reflex-x-access-token", "reflex-x-access-secret")
 
+YT_APP = "social-publisher-youtube-client"  # our uploader app, the same for every product: {client_id, client_secret}
+YT_LOGIN = "reflex-youtube-login"           # one per channel: {channel_id, refresh_token}
+YT_CHANNEL = "UC0S07cPNAvgeub2p7o6YRDw"     # Reflex Trades
+
 
 class MissingKey(Exception):
     """A key is not in Secret Manager, or this service may not read it."""

@@ -68,7 +68,7 @@ CHANNELS = {
 }
 # channels the cloud can post itself (REFLEX_DIRECT_CHANNELS): the receipt holds the slot and
 # publish_due() posts it then; the others are handed to Buffer or Postiz ahead of time
-DIRECT = {"x", "linkedin"}
+DIRECT = {"x", "linkedin", "youtube_shorts"}
 DUE_LEAD = timedelta(minutes=3)
 YT_CATEGORIES = {"Education": "27", "People & Blogs": "22", "News & Politics": "25"}
 
@@ -113,7 +113,7 @@ def via_of(ch: str, cfg: Settings) -> str:
 
 
 def _who(r: dict, ch: str) -> str:
-    return {"x": "X", "linkedin": "LinkedIn"}[ch] if r["via"] == "direct" else r["via"].title()
+    return {"x": "X", "linkedin": "LinkedIn", "youtube_shorts": "YouTube"}[ch] if r["via"] == "direct" else r["via"].title()
 
 
 def _tier() -> dict:
@@ -407,6 +407,9 @@ def due_time(item: dict, ch: str, cfg: Settings, taken: set[str], now: datetime)
     A one-a-day channel: always a slot, a day after its latest video."""
     if ch in cfg.one_a_day:                     # Buffer counts 24 hours; the same time every day is fine
         last = max((datetime.fromisoformat(t) for t in taken), default=now)
+        if taken and via_of(ch, cfg) == "direct":       # our own app: the next day is enough
+            return next_slot(cfg.slots[ch], taken, max(now, datetime.combine(
+                last.astimezone(ET).date() + timedelta(days=1), time(0), ET)))
         return next_slot(cfg.slots[ch], taken, max(now, last + timedelta(hours=23)) if taken else now)
     if is_past(item, now):
         return next_slot(cfg.slots[ch], taken, now)
@@ -766,6 +769,12 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                         continue
                 else:
                     due = due_time(item, ch, cfg, {r["due"] for r in mine}, now)
+                    if ch in cfg.one_a_day:     # it may go out on a later day: the text for that day
+                        try:
+                            first = worded(item, ch, news, cfg, datetime.fromisoformat(due))
+                        except Exception as e:  # noqa: BLE001
+                            no_room(e)
+                            continue
                 receipts["items"].setdefault(item["item_id"], {})[ch] = {
                     "via": via, "clip": item["media"]["clip"], "status": "scheduled", "post_id": None, "url": None,
                     "at": due.replace(".000Z", "+00:00"), "due": due, "fingerprint": fingerprint(item, ch),
@@ -935,10 +944,13 @@ def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict, warn
             _log("paused_before_sending", item=item_id, channel=ch)
             stop.add(ch)
             continue
+        more = {}
+        if ch == "youtube_shorts":
+            more = {"category": YT_CATEGORIES[item["channels"][ch].get("category") or "Education"], "ai": item["ai_generated"]}
         r["status"] = "creating"
         _write("receipts.json", receipts)
         try:
-            pid, url = backs["direct"].platform(ch).post(r["text"], media)
+            pid, url = backs["direct"].platform(ch).post(r["text"], media, **more)
             r.pop("error", None)
             r.update(status="published", post_id=pid, url=url, at=_now().isoformat(timespec="seconds"))
             _log("published", item=item_id, channel=ch, url=url, via="direct")
