@@ -172,11 +172,12 @@ def run(w, until):
 def test_one_a_day_at_nine_each_once(w):
     for n in (1, 2, 3):
         w.send(n)
-    assert [bool(w.r(n)) for n in (1, 2, 3)].count(True) == 1 and not w.buf.created
+    plan = {n: w.r(n)["due"] for n in (1, 2, 3)}
+    assert len(set(plan.values())) == 3 and {w.r(n)["status"] for n in plan} == {"scheduled"} and not w.buf.created
     run(w, w.now + timedelta(days=4))
     assert sorted(t.split("\n")[0] for t, _ in w.own.posts) == ["T1", "T2", "T3"]
     due = sorted(datetime.fromisoformat(w.r(n)["due"]).astimezone(g.ET) for n in (1, 2, 3))
-    assert [x.hour for x in due] == [9, 9, 9] and (due[2].date() - due[0].date()).days == 2
+    assert plan == {n: w.r(n)["due"] for n in plan} and [x.hour for x in due] == [9, 9, 9] and (due[2].date() - due[0].date()).days == 2
     assert all(k == {"category": "27", "ai": False} for _, k in w.own.posts) and not w.buf.created
 
 
@@ -269,3 +270,50 @@ def test_the_clip_only_goes_to_google(net, to):
     with pytest.raises(d.Later):
         send()
     assert len(net.calls) == 1
+
+
+def days(w, *ns): return [datetime.fromisoformat(w.r(n)["due"]).astimezone(g.ET).strftime("%m-%d %H") for n in ns]
+
+
+def test_plans_close_up_after_an_undo_and_a_live_one_goes_first(w, monkeypatch):
+    for n in (1, 2, 3):
+        w.send(n)
+    order = sorted((1, 2, 3), key=lambda n: w.r(n)["due"])
+    was = days(w, *order)
+    v.handle(msg(order[0], "video_withdrawn", at="2026-12-23T16:00:00.000001Z"))
+    assert not w.r(order[0]) and days(w, *order[1:]) == was[:2]
+    monkeypatch.setattr(g, "is_past", lambda i, now: i["item_id"] != "reflex:clip:4")
+    w.send(4)
+    assert days(w, 4, *order[1:]) == was
+
+
+def test_the_one_due_within_the_hour_keeps_its_time(w, monkeypatch):
+    w.send(1)
+    due = datetime.fromisoformat(w.r()["due"])
+    w.now = due - timedelta(minutes=40)
+    monkeypatch.setattr(g, "is_past", lambda i, now: i["item_id"] == "reflex:clip:1")
+    w.send(2)
+    assert datetime.fromisoformat(w.r(1)["due"]) == due and datetime.fromisoformat(w.r(2)["due"]) == due + timedelta(days=1)
+
+
+def test_a_new_time_moves_the_plans(w, monkeypatch):
+    w.send(1)
+    w.send(2)
+    old = g.settings()
+    old.slots["youtube_shorts"] = [(i, g.time(7)) for i in range(7)]
+    monkeypatch.setattr(g, "settings", lambda: old)
+    v.tick()
+    assert sorted(x[-2:] for x in days(w, 1, 2)) == ["07", "07"] and len(set(days(w, 1, 2))) == 2
+
+
+def test_a_quiet_pass_writes_nothing_and_a_pause_clears_the_plans(w, monkeypatch):
+    for n in (1, 2, 3):
+        w.send(n)
+    before = json.dumps([w.r(n) for n in (1, 2, 3)])
+    logs = []
+    monkeypatch.setattr(g, "_log", lambda e, **k: logs.append(e))
+    v.tick()
+    assert json.dumps([w.r(n) for n in (1, 2, 3)]) == before and "scheduled" not in logs
+    w.pause("youtube_shorts")
+    v.tick()
+    assert not any(w.r(n) for n in (1, 2, 3)) and w.status["status/channels.json"]["still_waiting_there"] == {"youtube_shorts": 0}

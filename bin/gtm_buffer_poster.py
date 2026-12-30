@@ -70,6 +70,7 @@ CHANNELS = {
 # publish_due() posts it then; the others are handed to Buffer or Postiz ahead of time
 DIRECT = {"x", "linkedin", "youtube_shorts"}
 DUE_LEAD = timedelta(minutes=3)
+PLAN_FIXED = timedelta(hours=1)
 YT_CATEGORIES = {"Education": "27", "People & Blogs": "22", "News & Politics": "25"}
 
 
@@ -704,6 +705,43 @@ def cancel_undone(backs: dict, items: list[dict], receipts: dict, now: datetime,
             _log("cancelled", item=item_id, channel=ch, undone=item is None)
 
 
+def plan_days(items: list[dict], receipts: dict, ch: str, cfg: Settings, warned, problems: dict) -> None:
+    """A one-a-day channel we post ourselves: every waiting video gets its day now, live ones first. The
+    receipts are only plans, so the days are laid out again on every pass; what is due within the hour stays."""
+    now, seen = _now(), {}
+    old = {i: c[ch] for i, c in receipts["items"].items() if ch in c and c[ch]["status"] == "scheduled"
+           and c[ch]["via"] == "direct" and datetime.fromisoformat(c[ch]["at"]) > now + PLAN_FIXED}
+    for i in old:
+        del receipts["items"][i][ch]
+        if not receipts["items"][i]:
+            del receipts["items"][i]
+    line = candidates(items, ch, receipts)
+    failed = {i["item_id"] for i in line if (i["item_id"], ch, "again") in warned}
+    line.sort(key=lambda i: i["item_id"] not in failed)
+    for item in line:
+        if STORE.seconds_left() < 120:
+            _log("out_of_time", note="the rest get their day on the next pass")
+            break
+        due = due_time(item, ch, cfg, {c[ch]["due"] for c in receipts["items"].values() if ch in c}, now)
+        was, mark = old.get(item["item_id"]), fingerprint(item, ch)
+        if not was or was["due"] != due or was["fingerprint"] != mark:
+            try:
+                news = news_for(item, seen) if cfg.ai_text and not item.get("final") else None
+                text = _text(worded(item, ch, news, cfg, datetime.fromisoformat(due)), ch)
+            except Exception as e:  # noqa: BLE001 - this video only; the ones behind it still go
+                problems.setdefault(item["item_id"], {})[ch] = f"text can't be used: {type(e).__name__}: {str(e)[:200]}"
+                _log("wording_failed", item=item["item_id"], channel=ch, error=str(e)[:300])
+                if (item["item_id"], ch, "text") not in warned:
+                    warned.add((item["item_id"], ch, "text"))
+                    alert(f"{ch}: a video's text can't be used", f"{item['item_id']}\n{str(e)[:300]}")
+                continue
+            was = {"via": "direct", "clip": item["media"]["clip"], "status": "scheduled", "post_id": None, "url": None,
+                   "at": due.replace(".000Z", "+00:00"), "due": due, "fingerprint": mark, "text": text}
+            _log("scheduled", item=item["item_id"], channel=ch, due=due, via="direct")
+        receipts["items"].setdefault(item["item_id"], {})[ch] = was
+    _write("receipts.json", receipts)
+
+
 def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, warned: set, cfg: Settings,
               problems: dict, paused: set[str] = frozenset()) -> None:
     """`problems` is filled with {item_id: {channel: why}} for each approved video that is stuck now."""
@@ -723,6 +761,9 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
         if ch in paused:
             continue
         via = via_of(ch, cfg)
+        if via == "direct" and ch in cfg.one_a_day:
+            plan_days(items, receipts, ch, cfg, warned, problems)
+            continue
         line = candidates(items, ch, receipts)
         failed = {i["item_id"] for i in line if (i["item_id"], ch, "again") in warned}
         line.sort(key=lambda i: i["item_id"] not in failed)     # one that failed goes first
@@ -769,12 +810,6 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
                         continue
                 else:
                     due = due_time(item, ch, cfg, {r["due"] for r in mine}, now)
-                    if ch in cfg.one_a_day:     # it may go out on a later day: the text for that day
-                        try:
-                            first = worded(item, ch, news, cfg, datetime.fromisoformat(due))
-                        except Exception as e:  # noqa: BLE001
-                            no_room(e)
-                            continue
                 receipts["items"].setdefault(item["item_id"], {})[ch] = {
                     "via": via, "clip": item["media"]["clip"], "status": "scheduled", "post_id": None, "url": None,
                     "at": due.replace(".000Z", "+00:00"), "due": due, "fingerprint": fingerprint(item, ch),

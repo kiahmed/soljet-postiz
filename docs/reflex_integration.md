@@ -173,7 +173,7 @@ each post, and reports what it applied in `status/channels.json`.
 aside (Undo + Approve on the board gives it a new try). An unclear answer is never repeated. Failures are
 mailed to `REFLEX_ALERT_TO` (password: Secret Manager `poster-smtp-password`).
 
-**YouTube.** One video a day at 9:00 AM ET, posted by our own app since Buffer's Free plan stopped doing it on
+**YouTube.** One video a day at 7:00 AM ET (every waiting one has its day planned, live ones first), posted by our own app since Buffer's Free plan stopped doing it on
 2026-12-29 (`src/lib/youtube.py`, `REFLEX_DIRECT_CHANNELS`). The app lives in the Google project
 `soljet-social-publisher` and serves every product; each channel signs in once and has its own login.
 - Secrets: `social-publisher-youtube-client` (the app), `reflex-youtube-login` (Reflex Trades). No end date;
