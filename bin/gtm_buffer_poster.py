@@ -722,7 +722,7 @@ def queue_new(backs: dict, items: list[dict], receipts: dict, now: datetime, war
             continue
         via = via_of(ch, cfg)
         line = candidates(items, ch, receipts)
-        failed = {i["item_id"] for i in line if (i["item_id"], ch, "again") in warned}
+        failed = {i["item_id"] for i in line if (i["item_id"], ch, _mark("again", ch, via)) in warned}
         line.sort(key=lambda i: i["item_id"] not in failed)     # one that failed goes first
         if line and via == "buffer" and _plan_key(ch, now) in warned:
             for i in line:
@@ -894,7 +894,7 @@ def publish_due(backs: dict, receipts: dict, cfg: Settings, problems: dict, warn
         if _now() > datetime.fromisoformat(r["at"]) + timedelta(hours=2):
             # e.g. a login that had ended: late videos take new slots instead of going out all at once
             alert(f"{ch}: a video missed its time", f"{item_id}\n{r.get('error') or 'no pass ran then'}\nIt goes out next on this channel.")
-            warned.add((item_id, ch, "again"))
+            warned.add((item_id, ch, _mark("again", ch, "direct")))
             _drop(receipts, item_id, ch)
             _log("missed_slot", item=item_id, channel=ch, due=r["due"])
             continue
@@ -981,17 +981,24 @@ NOT_IN_PLAN = re.compile(r"automatic publishing\b.{0,40}\bnot available", re.I)
 NO_MEDIA = "could not process the media"         # X or LinkedIn about the video itself, before any post
 
 
+def _mark(word: str, ch: str, via: str) -> str:
+    """A retry mark counts for the app that refused: what Buffer said about YouTube on 2026-12-29
+    (its plan, not the videos) says nothing about posting there ourselves."""
+    return word + "-own-app" if ch == "youtube_shorts" and via == "direct" else word
+
+
 def back_in_line(item_id: str, ch: str, r: dict, why: str, warned, now: datetime) -> bool:
     """The channel said no and nothing was posted. The first time the video goes back in line, ahead of
     the others; the second time it is set aside. A channel that is full for the day does not count:
     that says nothing about the video. One email either way."""
-    full, used = "daily posting limit" in why or bool(NOT_IN_PLAN.search(why)), (item_id, ch, "retried", str(r.get("fingerprint")))
+    full, used = "daily posting limit" in why or bool(NOT_IN_PLAN.search(why)), (
+        item_id, ch, _mark("retried", ch, r["via"]), str(r.get("fingerprint")))
     if not full and used in warned:
         _log("set_aside", item=item_id, channel=ch, error=why[:300])
         alert(f"{ch}: a video failed twice and was set aside", f"{item_id}\n{why[:300]}\n"
               "The next videos go on. To try it again: Undo it on the board, then approve it.")
         return False
-    warned.add((item_id, ch, "again"))
+    warned.add((item_id, ch, _mark("again", ch, r["via"])))
     if not full:
         warned.add(used)
     _log("requeued", item=item_id, channel=ch, error=why[:300])

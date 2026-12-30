@@ -280,3 +280,28 @@ def test_a_live_one_goes_right_away_and_the_old_ones_keep_their_mornings(w, monk
     assert a - w.now <= timedelta(minutes=3) and b - a == g.settings().spacing and days(w, *range(1, 14)) == plan
     run(w, w.now + timedelta(minutes=30))
     assert [t.split("\n")[0] for t, _ in w.own.posts] == ["T20", "T21"] and not w.buf.created
+
+
+def test_marks_from_buffers_refusals_move_nothing_and_cost_no_retry(w):
+    for n in (1, 2, 3):
+        w.send(n)
+    plan = days(w, 1, 2, 3)
+    first = min((1, 2, 3), key=lambda n: w.r(n)["due"])
+    mark = str(w.r(first)["fingerprint"])
+    for n in (1, 2, 3):
+        for key in ((f"reflex:clip:{n}", "youtube_shorts", "again"), (f"reflex:clip:{n}", "youtube_shorts", "retried", mark)):
+            v.Warned().add(key)
+    w.pause("youtube_shorts")
+    v.tick()
+    w.pause()
+    v.tick()
+    assert sorted(days(w, 1, 2, 3)) == sorted(plan)
+    first = min((1, 2, 3), key=lambda n: w.r(n)["due"])
+    w.now = datetime.fromisoformat(w.r(first)["due"])
+    w.own.fail = d.Rejected("HTTP 400: invalidVideo")
+    v.tick()                                    # refused: back in line
+    v.tick()
+    assert w.r(first)["status"] == "scheduled"  # it still has its one retry
+    w.own.fail = None
+    run(w, w.now + timedelta(days=4))
+    assert sorted(t.split("\n")[0] for t, _ in w.own.posts) == ["T1", "T2", "T3"]
