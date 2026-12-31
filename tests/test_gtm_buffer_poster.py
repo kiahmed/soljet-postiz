@@ -752,6 +752,7 @@ def test_every_link_is_completed_before_it_goes_out(e):
     assert f("https://reflex.facades.trade/track") == base + "recap-2026-12-21"
     done = base + "recap-2026-12-21 and https://www.sec.gov/x and https://notfacades.trade"
     assert f(done) == done
+    assert f("https://[facades.trade") == "https://[facades.trade"
     assert f("https://facades.trade/?utm_source=reddit&utm_content=mine").count("utm_source") == 1
     assert "utm_source=reddit&utm_content=mine&" in f("https://facades.trade/?utm_source=reddit&utm_content=mine")
     assert f("https://simmer.facades.trade", "reflex:signal:4052aa89-b426-4ddd", "linkedin").endswith(

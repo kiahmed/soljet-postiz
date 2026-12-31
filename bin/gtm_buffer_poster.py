@@ -526,7 +526,10 @@ def full_links(text: str, ch: str, item_id: str) -> str:
 
     def fix(m: re.Match) -> str:
         url = m.group().rstrip(").,;:!?")
-        p = urllib.parse.urlsplit(url)
+        try:
+            p = urllib.parse.urlsplit(url)
+        except ValueError:                      # not a real link: left as it is
+            return m.group()
         host = (p.hostname or "").lower()
         if host != "facades.trade" and not host.endswith(".facades.trade"):
             return m.group()
