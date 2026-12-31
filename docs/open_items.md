@@ -198,7 +198,7 @@ company handle tags for the 2nd/3rd-order company, per-format UTM, kind-mix weig
   engagement watcher, growth notes), `reflex_integration.md`, `matrix_integration.md`,
   `simmer_integration.md`, plus `platform.md` (merged: how soljet-postiz itself works — operating manual,
   daily posting, scheduler, LinkedIn mentions, Reddit, migration, account auth) and this file.
-  `workbench.md` and `weekly_ga_updates.html` are gitignored private files and stay out of the merge.
+  `workbench.md` and `data/reports/` are gitignored private files and stay out of the merge.
 
 ---
 

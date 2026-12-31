@@ -197,6 +197,7 @@ def fetch(kind: str, start: date, last: date, now: datetime, batch, log: dict) -
           query(start, end, ["hostName", "pagePath"], ["screenPageViews"])]
     done = end if today > last else today - timedelta(days=1)      # finished days only: today would look like a drop
     before, until, label = earlier(kind, start, max(done, start))
+    done = min(done, start + (until - before))  # March 1-30 against February 1-28: 28 days each
     if before >= SINCE and done >= start:
         for a, b in ((before, until), (start, done)):
             qs += [query(a, b, [], mets), query(a, b, ["eventName"], ["eventCount"], events=True)]
@@ -412,10 +413,11 @@ def pull(path: Path, now: datetime, batch, posts: dict, again: int = 0,
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--out", type=Path, default=OUT)
-    ap.add_argument("--weeks", type=int, default=0, help="fetch the last n weeks again")
-    ap.add_argument("--from", dest="first", help="with --to: also fetch this span")
-    ap.add_argument("--to", dest="last")
+    env = os.environ                            # make passes its options this way, never in a shell command
+    ap.add_argument("--out", type=Path, default=Path(env.get("OUT") or OUT))
+    ap.add_argument("--weeks", type=int, default=env.get("WEEKS") or 0, help="fetch the last n weeks again")
+    ap.add_argument("--from", dest="first", default=env.get("FROM"), help="with --to: also fetch this span")
+    ap.add_argument("--to", dest="last", default=env.get("TO"))
     a = ap.parse_args()
     if not a.out.is_absolute() or a.out.suffix != ".json":
         sys.exit("OUT must be a full path ending in .json")

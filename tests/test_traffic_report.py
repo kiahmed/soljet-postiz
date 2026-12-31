@@ -1,5 +1,6 @@
 """Facades traffic report: only what changed is fetched, and an old file is never lost."""
 import json
+import subprocess
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -182,3 +183,18 @@ def test_a_count_that_misses_days_is_unknown():
     assert t.count_posts(D, date(2027, 1, 1), LOG) is None                              # tomorrow isn't read yet
     assert t.count_posts(date(2026, 12, 18), date(2026, 12, 20), {"postiz": LOG["postiz"]}) == {}    # nothing went direct yet
     assert t.count_posts(date(2026, 12, 28), D, {"postiz": LOG["postiz"]}) is None
+
+
+def test_months_of_different_length_are_compared_fairly(ga):
+    now = datetime(2027, 3, 31, 16, 0, tzinfo=timezone.utc)
+    c = t.fetch_range("month", date(2027, 3, 1), date(2027, 3, 31), now, ga, LOG)["compare"]
+    assert (c["from"], c["to"], c["this"]["from"], c["this"]["to"]) == ("2027-02-01", "2027-02-28", "2027-03-01", "2027-03-28")
+
+
+@pytest.mark.parametrize("name", ["FROM", "TO", "OUT"])
+@pytest.mark.parametrize("bad", ['x";touch$${IFS}MARK;"', "`touch${IFS}MARK`", "$$(touch$${IFS}MARK)", "$(shell touch MARK)", 'x";>MARK;"'])
+def test_make_never_runs_a_value(tmp_path, name, bad):
+    mark = tmp_path / "ran"
+    r = subprocess.run(["make", "--no-print-directory", "facades-report", f"{name}={bad.replace('MARK', str(mark))}"],
+                       cwd=Path(__file__).resolve().parents[1], capture_output=True)
+    assert not mark.exists() and r.returncode      # refused before anything is fetched

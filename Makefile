@@ -23,6 +23,12 @@ ifneq ($(_unknown_vars),)
 $(error unknown option(s): $(_unknown_vars) — valid knobs are: $(KNOWN_VARS). Check spelling (e.g. OLDEST, not OLDERST))
 endif
 
+# facades-report reads these from its environment: they come from a request on GTM's board and must
+# never be part of a shell command. No $ either, or make itself would run a $(shell ...) in them.
+ifneq ($(findstring $$,$(value OUT)$(value FROM)$(value TO)),)
+$(error OUT, FROM and TO can't contain a dollar sign)
+endif
+
 # --- python interpreter -------------------------------------------------------
 # bin/*.py import the src/ chain (duckdb, pandas, google-cloud-*, openai, Pillow
 # from requirements.txt). Prefer the project venv; fall back to system python3
@@ -134,7 +140,7 @@ post-status:    ## Posted vs available + PNG-rendered per tier [TIER=] [MISSING=
 	@$(PYTHON) bin/post-status.py $(if $(TIER),--tier $(TIER)) $(if $(MISSING),--missing)
 
 facades-report: ## Facades traffic (GA4 + post counts) -> JSON for GTM's board; fetches only what changed [OUT=/abs/file.json] [FROM=2026-11-01 TO=2026-11-15] [WEEKS=n]
-	@$(PYTHON) bin/traffic_report.py $(if $(OUT),--out "$(OUT)") $(if $(FROM),--from "$(FROM)") $(if $(TO),--to "$(TO)") $(if $(WEEKS),--weeks $(WEEKS))
+	@$(PYTHON) bin/traffic_report.py
 
 arboryx-report: ## Arboryx weekly traffic -> data/reports/arboryx.html [WEEKS=n]
 	@$(PYTHON) bin/ga_weekly.py $(if $(WEEKS),--weeks $(WEEKS))
