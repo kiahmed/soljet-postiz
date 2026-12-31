@@ -16,7 +16,7 @@
 # `make post-preview OLDERST=1` silently ignored the typo and posted the NEWEST
 # card. Catch it: any command-line variable not in this allowlist aborts.
 KNOWN_VARS := OLDEST CHANNEL TIER FORCE MISSING COUNT DELAY READY WATCH POLL m DRY FILE UPLOADS \
-              KEEP MODE EVENT PART SUB KIND WEEKS OUT
+              KEEP MODE EVENT PART SUB KIND WEEKS OUT FROM TO
 _cmdline_vars := $(foreach kv,$(MAKEOVERRIDES),$(firstword $(subst =, ,$(kv))))
 _unknown_vars := $(filter-out $(KNOWN_VARS),$(_cmdline_vars))
 ifneq ($(_unknown_vars),)
@@ -133,8 +133,8 @@ manual-queue:   ## Show posts awaiting a hand-post (failed/stuck channels)
 post-status:    ## Posted vs available + PNG-rendered per tier [TIER=] [MISSING=1]
 	@$(PYTHON) bin/post-status.py $(if $(TIER),--tier $(TIER)) $(if $(MISSING),--missing)
 
-facades-report: ## Facades traffic (GA4 + post counts) -> JSON for GTM's board; fetches only what changed [OUT=/abs/file.json] [WEEKS=n]
-	@$(PYTHON) bin/traffic_report.py $(if $(OUT),--out "$(OUT)") $(if $(WEEKS),--weeks $(WEEKS))
+facades-report: ## Facades traffic (GA4 + post counts) -> JSON for GTM's board; fetches only what changed [OUT=/abs/file.json] [FROM=2026-11-01 TO=2026-11-15] [WEEKS=n]
+	@$(PYTHON) bin/traffic_report.py $(if $(OUT),--out "$(OUT)") $(if $(FROM),--from "$(FROM)") $(if $(TO),--to "$(TO)") $(if $(WEEKS),--weeks $(WEEKS))
 
 arboryx-report: ## Arboryx weekly traffic -> data/reports/arboryx.html [WEEKS=n]
 	@$(PYTHON) bin/ga_weekly.py $(if $(WEEKS),--weeks $(WEEKS))

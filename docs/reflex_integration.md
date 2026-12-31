@@ -192,4 +192,6 @@ one a day at 7:00 AM ET, all planned ahead. Posted by our own app since Buffer's
 approved ones too. X, TikTok and Instagram posts carry no link; the tagged link belongs in the profile.
 
 **Report.** `make facades-report [OUT=/abs/file.json]` (`bin/traffic_report.py`) writes the Facades numbers as
-`soljet.traffic/v1`; GTM's board shows them. `make arboryx-report` is Arboryx's own page. Both run on the laptop only.
+`soljet.traffic/v1`; GTM's board shows them. `FROM=` and `TO=` add a date range; this month, 3 and 6 months
+are always in it. The file also keeps the daily post counts (`post_log`), since Postiz
+forgets after 14 days and `posts.json` after 60: refresh at least every two weeks, or the count for the gap is "unknown". `make arboryx-report` is Arboryx's own page. Both run on the laptop only.

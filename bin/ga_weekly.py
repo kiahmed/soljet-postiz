@@ -114,13 +114,16 @@ def _product(plat: dict, host: str) -> str:
 
 
 def _posts(start: date, end: date) -> dict | None:
-    """{Integration.name: {channel: n}} for published top-level posts, or None."""
+    """{Integration.name: {channel: n}} for published top-level posts, or None.
+    Postiz is pruned after 14 days (bin/prune.py): older weeks are unknown, not zero."""
+    if start < datetime.now(TZ).date() - timedelta(days=13):
+        return None
     pg = [os.getenv("POSTIZ_PG_CONTAINER", "postiz-postgres"),
           os.getenv("POSTIZ_PG_USER", "postiz-user"), os.getenv("POSTIZ_PG_DB", "postiz-db-local")]
     sql = ("select i.name, i.\"providerIdentifier\", count(*) from \"Post\" p "
            "join \"Integration\" i on i.id = p.\"integrationId\" "
            "where p.state = 'PUBLISHED' and p.\"deletedAt\" is null and p.\"parentPostId\" is null "
-           f"and (p.\"publishDate\" at time zone 'America/New_York')::date between '{start}' and '{end}' "
+           f"and (p.\"publishDate\" at time zone 'UTC' at time zone 'America/New_York')::date between '{start}' and '{end}' "
            "group by 1, 2")
     try:
         out = subprocess.check_output(
@@ -260,7 +263,7 @@ def recommend(week: dict, prev: dict | None) -> list[dict]:
                 elif ch >= 0.3:
                     add("opportunity", f"<b>{nm}</b>: visitors up {ch:.0%} vs last week "
                         f"({int(pu)} → {users}). Find the post/source behind it and repeat it.")
-            if posts == 0 and _n_posts(prev_prods.get(key, {})):
+            if posts == 0 and week.get("posts_available", True) and _n_posts(prev_prods.get(key, {})):
                 add("info", f"<b>{nm}</b>: nothing was posted this week.")
             if sess >= 5:
                 rate = p["engaged"] / sess
@@ -314,8 +317,8 @@ def render_week(w: dict, prev: dict | None, open_: bool) -> str:
             out.append(f'<li class="{r["level"]}"><span class="tag">{r["level"]}</span>{r["text"]}</li>')
         out.append("</ul>")
     if not w.get("posts_available", True):
-        out.append('<p class="note">Post counts unavailable: the Postiz database wasn\'t '
-                   'reachable when this ran.</p>')
+        out.append('<p class="note">Post counts unknown: Postiz wasn\'t running, or '
+                   'no longer had this week (it keeps 14 days).</p>')
     for pname, pl in w["platforms"].items():
         names = PLATFORMS[pname]["names"]
         pprev = (prev or {}).get("platforms", {}).get(pname, {}).get("products", {})
