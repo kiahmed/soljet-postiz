@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Weekly traffic report — GA4 (both platforms) + Postiz post counts → one HTML.
+"""Arboryx weekly traffic report — GA4 + Postiz post counts → one HTML.
+Facades has its own: bin/traffic_report.py, shown on GTM's board.
 
-    make ga-weekly [WEEKS=n]
+    make arboryx-report [WEEKS=n]
 
-Writes docs/weekly_ga_updates.html. The page carries its own data (a JSON
+Writes data/reports/arboryx.html. The page carries its own data (a JSON
 block inside the HTML), so every run re-reads it, upserts the current week
 (week-to-date) and the previous week (GA finalises data 24-48h late), and
 re-renders. Running it several times in a week just refreshes that week.
@@ -13,11 +14,9 @@ or 6 on the very first run when the page has no data yet).
 Platforms / products (GA hostName → product):
   Arboryx  (GA property GA_PROPERTY_ARBORYX, default 538475687)
            arboryx.ai, robotics.arboryx.ai
-  Facades  (GA property GA_PROPERTY_FACADES, default 557273440)
-           simmer./matrix./reflex.facades.trade, facades.trade
 
-Auth: an access token from the active gcloud account (needs Viewer on both
-GA properties and analyticsdata.googleapis.com enabled on the quota
+Auth: an access token from the active gcloud account (needs Viewer on the
+GA property and analyticsdata.googleapis.com enabled on the quota
 project GA_QUOTA_PROJECT, default $GCP_PROJECT). Post counts come from the
 local Postiz postgres container; if it isn't running the page says so.
 
@@ -45,7 +44,7 @@ sys.path.insert(0, str(REPO_ROOT / "bin"))
 
 from _common import load_dotenv  # noqa: E402
 
-OUT = REPO_ROOT / "docs" / "weekly_ga_updates.html"
+OUT = REPO_ROOT / "data" / "reports" / "arboryx.html"
 TZ = ZoneInfo("America/New_York")
 DATA_RE = re.compile(r'<script type="application/json" id="ga-weekly-data">(.*?)</script>', re.S)
 UTM_LIVE = date(2026, 10, 21)  # post links UTM-tagged from here (commit 8c905f3)
@@ -60,17 +59,6 @@ PLATFORMS = {
                   "robotics.arboryx.ai": "robotics"},
         "postiz": {"Arboryx.ai": "arboryx"},
         "names": {"arboryx": "Arboryx.ai (main + Robotics posts)", "robotics": "Robotics branch"},
-    },
-    "Facades": {
-        "env": "GA_PROPERTY_FACADES", "default": "557273440",
-        "tracking_since": "2026-10-03",  # first GA data on *.facades.trade
-        "hosts": {"simmer.facades.trade": "simmer", "matrix.facades.trade": "matrix",
-                  "reflex.facades.trade": "reflex", "facades.trade": "home",
-                  "www.facades.trade": "home"},
-        "postiz": {"Simmer": "simmer", "Matrix": "matrix", "Reflex": "reflex",
-                   "Facades.trade": "home"},
-        "names": {"simmer": "Simmer", "matrix": "Matrix", "reflex": "Reflex",
-                  "home": "facades.trade (home)"},
     },
 }
 SIGNUP_EVENTS = ("sign_up",)  # sent by each site on a successful sign-up
@@ -389,14 +377,14 @@ def render_week(w: dict, prev: dict | None, open_: bool) -> str:
 GUIDE = """
 <header>
   <h1>Weekly traffic report</h1>
-  <p class="lede">Who visited the Arboryx and Facades sites each week, where they came from,
+  <p class="lede">Who visited the Arboryx sites each week, where they came from,
   and whether our social posts are bringing the right people. One section per week, newest
   first, each ending in a short list of things to do next.</p>
 </header>
 <section class="guide">
   <div class="card"><h2>What it shows</h2><ul>
-    <li><b>Two platforms, each product separately:</b> Arboryx (arboryx.ai, robotics.arboryx.ai)
-      and Facades (Simmer, Matrix, Reflex, facades.trade). Data comes from Google Analytics 4.</li>
+    <li><b>Each product separately:</b> arboryx.ai and robotics.arboryx.ai. Data comes from
+      Google Analytics 4.</li>
     <li><b>Posts vs. visits:</b> how many posts each product published that week (from Postiz)
       next to the visits it got. <i>Visits / post</i> shows whether posting more actually pays.</li>
     <li><b>Where visitors came from:</b> LinkedIn, X, Reddit, search, other sites. Post links
@@ -407,7 +395,7 @@ GUIDE = """
     <li><b>Sign-up funnel:</b> <i>Sign-up started</i> = typed into the sign-up form
       (<code>sign_up_start</code>), <i>Sign-ups</i> = account created (<code>sign_up</code>),
       <i>Abandoned</i> = started but not finished. <i>Form starts</i> is GA's automatic count for
-      any form (search, contact, login), kept for context. Live on Facades sites from Oct 26 2026.</li>
+      any form (search, contact, login), kept for context.</li>
   </ul></div>
   <div class="card"><h2>What you get from it</h2><ul>
     <li>Which product and channel bring <b>engaged</b> visitors, so you know where to put effort.</li>
@@ -419,11 +407,11 @@ GUIDE = """
   </ul></div>
   <div class="card"><h2>How to use it</h2><ol>
     <li>Once a week (Monday works well), from the soljet-postiz folder run
-      <code>make ga-weekly</code>, then open this file in a browser.</li>
+      <code>make arboryx-report</code>, then open this file in a browser.</li>
     <li>Read the newest week's <b>Next steps</b> first (2 minutes), then the product table.</li>
     <li>Running it again in the same week only refreshes that week; older weeks are kept.
-      <code>make ga-weekly WEEKS=8</code> rebuilds the last 8 weeks.</li>
-    <li>Needs: gcloud signed in as an account with <i>Viewer</i> on both GA properties, and the
+      <code>make arboryx-report WEEKS=8</code> rebuilds the last 8 weeks.</li>
+    <li>Needs: gcloud signed in as an account with <i>Viewer</i> on the GA property, and the
       Postiz stack running for post counts.</li>
   </ol></div>
   <div class="card"><h2>Reading the numbers</h2><ul>
@@ -487,7 +475,8 @@ def load_weeks() -> list[dict]:
     if not OUT.exists():
         return []
     m = DATA_RE.search(OUT.read_text(encoding="utf-8"))
-    return json.loads(m.group(1).replace("<\\/", "</")) if m else []
+    weeks = json.loads(m.group(1).replace("<\\/", "</")) if m else []
+    return [{**w, "platforms": {k: p for k, p in w["platforms"].items() if k in PLATFORMS}} for w in weeks]
 
 
 def main() -> int:
@@ -511,6 +500,7 @@ def main() -> int:
     ordered = sorted(weeks.values(), key=lambda w: w["week"])
     for i, w in enumerate(ordered):  # recs need the previous week for trends
         w["recs"] = recommend(w, ordered[i - 1] if i else None)
+    OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(render(list(weeks.values())), encoding="utf-8")
     print(f"wrote {OUT.relative_to(REPO_ROOT)} ({len(weeks)} weeks)")
     return 0

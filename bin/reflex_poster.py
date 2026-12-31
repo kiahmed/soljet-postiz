@@ -345,8 +345,9 @@ def signal_parts(tier, label: str, row: dict) -> list[str]:
     p = _premium(row)
     news_at, called = _ts(row.get("published_at")), _ts(row.get("armed_at"))
     mins, gain = _num(row.get("minutes_to_peak")), _num(p.get("gain_pct"))
+    move = f"move-{row['id']}" if row.get("id") else "move"      # utm_content: which post a visit came from
     if not news_at or gain is None:             # an old or incomplete row: the plain figures
-        return with_cta(tier, label, compose_for_channel(tier, label, row) + f"\n{reflex_text.SHORT_NOTE}")
+        return with_cta(tier, label, compose_for_channel(tier, label, row) + f"\n{reflex_text.SHORT_NOTE}", move)
     s = reflex_text.Signal(
         when=news_at, headline=str(row.get("headline") or ""), ticker=_symbol(row), side=_side(row),
         bullish=not _bearish(row), gain=_whole(gain), minutes=max(1, _whole(mins)) if mins is not None else None,
@@ -358,7 +359,7 @@ def signal_parts(tier, label: str, row: dict) -> list[str]:
     benefit = (tier.raw.get("REFLEX_PROMO_TAGS") or "").split()
     if label.upper() == "X":
         return [reflex_text.for_x(s, benefit, tier.raw.get("REFLEX_X_CTA_POINTER"))]
-    url = tag_links(tier, label, (tier.raw.get("REFLEX_CTA_URL") or "").strip(), content="move")
+    url = tag_links(tier, label, (tier.raw.get("REFLEX_CTA_URL") or "").strip(), content=move)
     cta = (tier.raw.get("REFLEX_CTA_TEXT") or "{url}").format(url=url) if url else None
     return [reflex_text.long_form(s, "linkedin", benefit, cta)]
 
@@ -442,7 +443,7 @@ def quality_gate(tier, row: dict) -> str | None:
     return None
 
 
-def with_cta(tier, label: str, text: str) -> list[str]:
+def with_cta(tier, label: str, text: str, content: str = "move") -> list[str]:
     """Post parts: body, then the subscribe link.
     X: the link goes in a self-reply and the first tweet ends with the sign-up
     pointer; to fit 280 non-brand tags drop from the end, then the wording is
@@ -451,7 +452,7 @@ def with_cta(tier, label: str, text: str) -> list[str]:
     a post with a link at 13x a plain one).
     The link is off while REFLEX_CTA_URL is blank."""
     url = tag_links(tier, label, (tier.raw.get("REFLEX_CTA_URL") or "").strip(),
-                    content="move")
+                    content=content)
     cta = ((tier.raw.get("REFLEX_CTA_TEXT") or "Live Reflex calls, as they fire: {url}")
            .format(url=url) if url else None)
     if label.upper() != "X":
@@ -747,6 +748,7 @@ def run_recap(tier, dedupe: Dedupe, *, db: ReflexPostsDB | None = None,
     Counts every post Reflex made in the last REFLEX_RECAP_DAYS, attaches the
     biggest move's image, and never touches the DB. Once per ISO week."""
     key = f"RFX-RECAP-{dedupe.periods()['week'].split(':', 1)[1]}"
+    recap = "recap-" + key.removeprefix("RFX-RECAP-")       # utm_content
     result = {"event_id": key, "status": "skipped"}
     if dedupe.seen(key) and not dry_run:
         result["status"] = "duplicate"
@@ -771,14 +773,14 @@ def run_recap(tier, dedupe: Dedupe, *, db: ReflexPostsDB | None = None,
     if dry_run:
         png = _write_png(key, (best or {}).get("image_png"))
         result.update(status="dry-run", media=str(png) if png else None, x_len=x_len(text),
-                      rendered={lbl: with_cta(tier, lbl, text)
+                      rendered={lbl: with_cta(tier, lbl, text, recap)
                                 for lbl in ([channel_label(tier, i) for i in iids] or ["X", "LinkedIn"])})
         return result
     if not iids:
         result.update(status="no-channels", reason="integration_ids_for(reflex) is empty")
         return result
     result.update(_publish(tier, iids, source_id=key, png=(best or {}).get("image_png"),
-                           alt=alt, parts_for=lambda lbl: with_cta(tier, lbl, text), mode=mode,
+                           alt=alt, parts_for=lambda lbl: with_cta(tier, lbl, text, recap), mode=mode,
                            source_type="reflex_recap", dedupe=dedupe))
     if result["status"] == "posted" and mode != "draft":
         dedupe.mark(key, {"mode": mode, "posts": len(rows)})

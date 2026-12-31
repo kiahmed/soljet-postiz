@@ -425,6 +425,9 @@ def test_x_post_has_no_link_reply_when_switched_off():
     raw = {"REFLEX_CTA_URL": "https://r.t", "REFLEX_X_CTA_POINTER": "Sign-up link in bio", "REFLEX_X_LINK_REPLY": "false"}
     assert rp.with_cta(NS(raw=raw, id="reflex", parent_id=None), "X", "Body #Reflex") == ["Body #Reflex\nSign-up link in bio"]
     assert "https://" in rp.with_cta(NS(raw=raw, id="reflex", parent_id=None), "LINKEDIN", "Body")[0]
+    tier = NS(raw={**raw, "REFLEX_CTA_URL": "https://reflex.facades.trade"}, id="reflex", parent_id=None)
+    assert "utm_source=linkedin&utm_medium=social&utm_campaign=reflex&utm_content=recap-2026-W53" in \
+        rp.with_cta(tier, "LinkedIn", "Body", "recap-2026-W53")[0]
     assert len(rp.with_cta(NS(raw={**raw, "REFLEX_X_LINK_REPLY": "true"}, id="reflex", parent_id=None), "X", "Body")) == 2
 
 
@@ -740,6 +743,29 @@ def test_intro_links_say_where_they_came_from(e):
     yt = text("youtube_shorts", "description")
     assert "https://reflex.facades.trade/?utm_source=youtube" + tail in yt and yt.count("https://") == 1
     assert "http" not in text("tiktok", "text") + text("x", "text")
+
+
+def test_every_link_is_completed_before_it_goes_out(e):
+    f = lambda text, iid="reflex:recap:2026-12-21_2026-12-24", ch="youtube_shorts": g.full_links(text, ch, iid)  # noqa: E731
+    base = "https://reflex.facades.trade/track?utm_source=youtube&utm_medium=social&utm_campaign=reflex&utm_content="
+    assert f(f"See {base}recap-2026-12-.") == f"See {base}recap-2026-12-21."            # cut short by the board
+    assert f("https://reflex.facades.trade/track") == base + "recap-2026-12-21"
+    done = base + "recap-2026-12-21 and https://www.sec.gov/x and https://notfacades.trade"
+    assert f(done) == done
+    assert f("https://facades.trade/?utm_source=reddit&utm_content=mine").count("utm_source") == 1
+    assert "utm_source=reddit&utm_content=mine&" in f("https://facades.trade/?utm_source=reddit&utm_content=mine")
+    assert f("https://simmer.facades.trade", "reflex:signal:4052aa89-b426-4ddd", "linkedin").endswith(
+        ".trade/?utm_source=linkedin&utm_medium=social&utm_campaign=reflex&utm_content=signal-4052aa89")
+
+
+def test_an_approved_text_keeps_every_word_and_gets_full_links(e):
+    i = {**item(e.out, 1), "item_id": "reflex:intro:why_reflex"}
+    i["final"] = {"youtube_shorts": {"description": "Mine. https://reflex.facades.trade/\n\n#Reflex"}}
+    i = g.approved_text(i)
+    text = g.worded(i, "youtube_shorts", None, e.cfg, WED)["channels"]["youtube_shorts"]["description"]
+    assert text == ("Mine. https://reflex.facades.trade/?utm_source=youtube&utm_medium=social&utm_campaign=reflex"
+                    "&utm_content=intro-why_reflex\n\n#Reflex")
+    assert i["channels"]["youtube_shorts"]["description"] == "Mine. https://reflex.facades.trade/\n\n#Reflex"
 
 
 def test_a_refused_video_is_shown_and_gets_a_new_try_once_changed(e):

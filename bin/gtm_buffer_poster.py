@@ -508,6 +508,37 @@ _REALIZED = re.compile(r"Option figures(?: are the premium's best|: best premium
 
 
 SITE = "https://reflex.facades.trade"
+_LINK = re.compile(r"https?://[^\s<>\"']+")
+
+
+def link_label(item_id: str) -> str:
+    """utm_content: which video a visit came from."""
+    kind, _, rest = item_id.removeprefix("reflex:").partition(":")
+    rest = rest[:8] if kind == "signal" else rest.split("_")[0] if kind == "recap" else rest
+    return re.sub(r"[^\w]+", "-", f"{kind}-{rest}" if rest else kind)
+
+
+def full_links(text: str, ch: str, item_id: str) -> str:
+    """Every link to our own sites says channel, campaign and video. A tag that is
+    already there stays, except a video label that was cut short."""
+    label = link_label(item_id)
+    want = {"utm_source": ch.split("_")[0], "utm_medium": "social", "utm_campaign": "reflex", "utm_content": label}
+
+    def fix(m: re.Match) -> str:
+        url = m.group().rstrip(").,;:!?")
+        p = urllib.parse.urlsplit(url)
+        host = (p.hostname or "").lower()
+        if host != "facades.trade" and not host.endswith(".facades.trade"):
+            return m.group()
+        q = dict(urllib.parse.parse_qsl(p.query, keep_blank_values=True))
+        new = {**q, **{k: v for k, v in want.items() if not q.get(k)}}
+        if label.startswith(new["utm_content"]):
+            new["utm_content"] = label
+        if new == q:
+            return m.group()
+        return urllib.parse.urlunsplit(p._replace(path=p.path or "/", query=urllib.parse.urlencode(new))) + m.group()[len(url):]
+
+    return _LINK.sub(fix, text)
 
 
 def compose(item: dict, ch: str, news: dict | None, cfg: Settings, now: datetime) -> dict:
@@ -535,12 +566,9 @@ def compose(item: dict, ch: str, news: dict | None, cfg: Settings, now: datetime
         d = date.fromisoformat(item["day"])
         body = re.sub(r"\bToday's\b", f"{d:%B} {d.day}'s", body)
     if ch in ("linkedin", "youtube_shorts"):    # the channels whose text carries a link
-        url = f"{SITE}/?" + urllib.parse.urlencode({
-            "utm_source": ch.split("_")[0], "utm_medium": "social", "utm_campaign": "reflex",
-            "utm_content": re.sub(r"[^\w]+", "-", item["item_id"].removeprefix("reflex:"))})
-        body, n = re.subn(re.escape(SITE) + r"/?(?=\s|$)", lambda _: url, body)
-        if not n and SITE not in body:
-            body += f"\n\nStart free: {url}"
+        if SITE not in body:
+            body += f"\n\nStart free: {SITE}/"
+        body = full_links(body, ch, item["item_id"])
     texts = [body + (" " if ch == "x" else "\n\n") + " ".join(tags[:k]) for k in range(len(tags), 0, -1)] + [body]
     text = next((x for x in texts if not broken(ch, x, c.get("title"))), body)     # worded() says what is wrong
     return {"title": c["title"], field: text} if ch == "youtube_shorts" else {field: text}
@@ -548,9 +576,16 @@ def compose(item: dict, ch: str, news: dict | None, cfg: Settings, now: datetime
 
 def worded(item: dict, ch: str, news: dict | None, cfg: Settings, now: datetime) -> dict:
     """The item with the text that goes out on this channel."""
-    if (item.get("final") or {}).get(ch):
-        return item                             # approved word for word
-    new = {**item, "channels": {**item["channels"], ch: {**item["channels"][ch], **compose(item, ch, news, cfg, now)}}}
+    c, field = item["channels"][ch], "description" if ch == "youtube_shorts" else "text"
+    approved = bool((item.get("final") or {}).get(ch))      # word for word; only its links are completed
+    if not approved:
+        c = {**c, **compose(item, ch, news, cfg, now)}
+    linked = full_links(c.get(field) or "", ch, item["item_id"])
+    if linked != c.get(field) and not broken(ch, linked, c.get("title")):
+        c = {**c, field: linked}
+    new = {**item, "channels": {**item["channels"], ch: c}}
+    if approved:
+        return new
     why = problem(new, ch)
     if why:
         raise RuntimeError(why)

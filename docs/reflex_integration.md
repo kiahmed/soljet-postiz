@@ -183,3 +183,13 @@ one a day at 7:00 AM ET, all planned ahead. Posted by our own app since Buffer's
   goes through Buffer again.
 
 **Clips** are deleted once posted on every channel, and in any case after 30 days (`ops/reflex/deploy.sh`).
+
+## 2026-12-31: links and the traffic report
+
+**Links.** Every link to our sites carries `utm_source` (channel), `utm_medium=social`, `utm_campaign=reflex` and
+`utm_content` (which post): `signal-<8>`, `recap-<first day>`, `intro-<name>` for videos, `move-<row id>` and
+`recap-<year>-W<week>` for image posts. `full_links()` checks this for every video text just before it goes out,
+approved ones too. X, TikTok and Instagram posts carry no link; the tagged link belongs in the profile.
+
+**Report.** `make facades-report [OUT=/abs/file.json]` (`bin/traffic_report.py`) writes the Facades numbers as
+`soljet.traffic/v1`; GTM's board shows them. `make arboryx-report` is Arboryx's own page. Both run on the laptop only.
