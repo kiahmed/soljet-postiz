@@ -74,7 +74,11 @@ def ga_batch(queries: list[dict], headers: dict, prop: str) -> list[list[tuple[l
                 break
             time.sleep(wait)
         if r.status_code != 200:
-            raise RuntimeError(f"Google Analytics said {r.status_code}: {r.text[:300]}")
+            try:
+                why = r.json()["error"]["message"]
+            except (ValueError, KeyError, TypeError):
+                why = "no reason given"
+            raise RuntimeError(f"Google Analytics said {r.status_code}: {why[:300]}")
         out += [[([d["value"] for d in row.get("dimensionValues", [])], [round(float(m["value"])) for m in row["metricValues"]])
                  for row in rep.get("rows", [])] for rep in r.json()["reports"]]
     return out
@@ -127,9 +131,10 @@ def fetch_week(monday: date, now: datetime, batch, cloud: list | None) -> dict:
           query(monday, end, ["hostName", "eventName"], ["eventCount"], events=True),
           query(monday, end, ["hostName", "deviceCategory"], ["sessions", "engagedSessions"]),
           query(monday, end, ["hostName", "pagePath"], ["screenPageViews"])]
-    if before >= SINCE:                         # the same days one week earlier
-        qs += [query(before, end - timedelta(days=7), [], mets),
-               query(before, end - timedelta(days=7), ["eventName"], ["eventCount"], events=True)]
+    done = end if today > sunday else today - timedelta(days=1)      # finished days only: today would look like a drop
+    if before >= SINCE and done >= monday:
+        for a, b in ((before, done - timedelta(days=7)), (monday, done)):
+            qs += [query(a, b, [], mets), query(a, b, ["eventName"], ["eventCount"], events=True)]
     total, hosts, days, sources, events, devices, pages, *old = batch(qs)
 
     totals, products = blank(), {}
@@ -176,13 +181,17 @@ def fetch_week(monday: date, now: datetime, batch, cloud: list | None) -> dict:
 
     compare = None
     if old:
-        was = {k: v for k, v in blank().items() if k != "posts"}
-        for _, m in old[0]:
-            was.update(zip(METRICS, m))
-        for (name,), (n,) in old[1]:
-            was[EVENTS[name]] += n
-        compare = {"label": "the week before" if end == sunday else "the same days last week",
-                   "from": before.isoformat(), "to": (end - timedelta(days=7)).isoformat(), "totals": was}
+        def sums(rows: list, names: list) -> dict:
+            out = {k: v for k, v in blank().items() if k != "posts"}
+            for _, m in rows:
+                out.update(zip(METRICS, m))
+            for (name,), (n,) in names:
+                out[EVENTS[name]] += n
+            return out
+        span = "Monday" if done == monday else f"Monday to {done:%A}"
+        compare = {"label": "the week before" if done == sunday else f"the same days last week ({span})",
+                   "from": before.isoformat(), "to": (done - timedelta(days=7)).isoformat(), "totals": sums(*old[:2]),
+                   "this": {"from": monday.isoformat(), "to": done.isoformat(), "totals": sums(*old[2:])}}
     by_day = {d: m for (d,), m in days}
     return {"week": monday.isoformat(), "start": monday.isoformat(), "end": end.isoformat(),
             "state": "running" if today <= sunday else "settling" if today < sunday + timedelta(days=3) else "final",
@@ -203,13 +212,13 @@ def insights(w: dict) -> list[dict]:
     def add(level: str, product: str | None, text: str) -> None:
         out.append({"level": level, "product": product, "text": text})
 
-    t, c = w["totals"], w["compare"]
-    if c and c["totals"]["visitors"] >= 10:
-        was = c["totals"]["visitors"]
-        change = (t["visitors"] - was) / was
+    c = w["compare"]
+    was, now = (c["totals"]["visitors"], c["this"]["totals"]["visitors"]) if c else (0, 0)
+    if was and max(was, now) >= 10:
+        change = (now - was) / was
         if abs(change) >= 0.3:
             add("working" if change > 0 else "attention", None,
-                f"Visitors {'up' if change > 0 else 'down'} {abs(change):.0%} against {c['label']} ({was} to {t['visitors']}).")
+                f"Visitors {'up' if change > 0 else 'down'} {abs(change):.0%} against {c['label']}: {was} then, {now} now.")
     real = [s for s in w["sources"] if not s["returning"] and s["source"] not in ("(direct)", "(not set)")]
     early = w["start"] < SINCE.isoformat() or (date.fromisoformat(w["end"]) - date.fromisoformat(w["start"])).days < 2
     holds = None
@@ -264,7 +273,7 @@ def load(path: Path) -> dict:
     """{week: data} of an earlier pull; an unreadable or older file is fetched again."""
     try:
         old = json.loads(path.read_text(encoding="utf-8"))
-        return {w["week"]: w for w in old["weeks"]} if old["schema"] == SCHEMA else {}
+        return {w["week"]: w for w in old["weeks"] if not w["compare"] or "this" in w["compare"]} if old["schema"] == SCHEMA else {}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 
@@ -307,13 +316,13 @@ def main() -> int:
     if not a.out.is_absolute() or a.out.suffix != ".json":
         sys.exit("OUT must be a full path ending in .json")
     load_dotenv()
-    headers = {"Authorization": f"Bearer {_token()}",
-               "x-goog-user-project": os.getenv("GA_QUOTA_PROJECT") or os.getenv("GCP_PROJECT") or "marketresearch-agents"}
     prop = os.getenv("GA_PROPERTY_FACADES", "557273440")
     try:
+        headers = {"Authorization": f"Bearer {_token()}",
+                   "x-goog-user-project": os.getenv("GA_QUOTA_PROJECT") or os.getenv("GCP_PROJECT") or "marketresearch-agents"}
         print(pull(a.out, datetime.now(timezone.utc), lambda q: ga_batch(q, headers, prop), cloud_posts(), a.weeks))
-    except (RuntimeError, requests.RequestException) as e:
-        sys.exit(f"Facades report not updated: {e}")
+    except (Exception, SystemExit) as e:  # noqa: BLE001 - the board shows this line
+        sys.exit("Facades report not updated: " + (" ".join(str(e).split())[:400] or type(e).__name__))
     return 0
 
 
