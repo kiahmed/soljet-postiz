@@ -1,6 +1,8 @@
 services:
   postiz:
     image: ${POSTIZ_IMAGE}
+    # Our patched image exists only on this machine (ops/postiz/Dockerfile): `compose pull` must not look for it.
+    pull_policy: missing
     container_name: postiz
     restart: unless-stopped
     labels:

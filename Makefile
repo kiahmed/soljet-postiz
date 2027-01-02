@@ -1,7 +1,7 @@
 # Postiz operator targets. Thin wrappers over the existing *.sh scripts,
 # docker-compose, and the daily poster (bin/daily.py). Run `make` for the list.
 .DEFAULT_GOAL := help
-.PHONY: gtm-buffer-check gtm-postiz-ro reflex-backfill-preview reflex-backfill-up reflex-backfill-status reflex-backfill-logs reflex-backfill-down help venv postiz-export postiz-import postiz-uploads deploy status update down clean clean-stopped clean-deep logs \
+.PHONY: postiz-image gtm-buffer-check gtm-postiz-ro reflex-backfill-preview reflex-backfill-up reflex-backfill-status reflex-backfill-logs reflex-backfill-down help venv postiz-export postiz-import postiz-uploads deploy status update down clean clean-stopped clean-deep logs \
         ps restart heal heal-check check post post-preview regenerate insights-post manual-queue post-status facades-report arboryx-report \
         social-status social-cache social-cache-list social-cache-clean social-cache-update \
         scheduler-up scheduler-down scheduler-restart scheduler-logs scheduler-run scheduler-show \
@@ -69,6 +69,9 @@ reddit-deploy:  ## Upload the Reddit Devvit app, set its key, install on every p
 # ---- stack lifecycle (reuse existing scripts) ----------------------------
 deploy:         ## Pull images + start the whole stack, wait for health
 	./deploy.sh
+
+postiz-image:   ## Build our patched Postiz image (ops/postiz/Dockerfile); then: docker compose up -d --no-deps postiz
+	docker build -t postiz-app:v2.23.0-soljet1 ops/postiz
 
 update:         ## Pull latest images + recreate containers (self-heals backend)
 	./update.sh

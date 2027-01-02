@@ -34,7 +34,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 CACHE_PATH = REPO_ROOT / "data" / "linkedin_urn_cache.json"
 _NEG_TTL = 3 * 24 * 3600          # re-try a missed slug after 3 days
 _API = "https://api.linkedin.com/rest/organizations"
-_LI_VERSION = "202601"            # matches Postiz's LinkedIn-Version header
+_LI_VERSION = "202611"            # same as our Postiz (ops/postiz/Dockerfile); LinkedIn keeps one for a year
 
 _token_cache: str | None = None
 
